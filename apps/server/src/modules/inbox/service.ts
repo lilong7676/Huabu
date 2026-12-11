@@ -204,9 +204,12 @@ export class InboxService {
       threadId: '',
     };
     const outgoing = c.outgoing
-      ? (({ draftId: _draftId, autoSend: _autoSend, ...rest }) => rest)(
-          c.outgoing,
-        )
+      ? {
+          ...(({ draftId: _draftId, autoSend: _autoSend, ...rest }) => rest)(
+            c.outgoing,
+          ),
+          mentions: this.source.mentionNames(c.outgoing.text),
+        }
       : null;
     const nodeMode = this.nodeModeOf(c);
     const mode = this.modeOf(c);
@@ -1234,6 +1237,7 @@ export class InboxService {
       autoSend,
     };
     c.actedInTurn = true;
+    await this.source.lookUpMentions(text).catch(() => undefined);
     if (autoSend) {
       c.statusNote = '全托管：本轮结束后直接发出';
       c.updatedAt = now;

@@ -607,6 +607,21 @@ export class SlackSource {
     return this.store.meta.users[id]?.name ?? null;
   }
 
+  /** Look up the people a text @-mentions, so `mentionNames` has them. */
+  async lookUpMentions(text: string): Promise<void> {
+    for (const id of new Set(mentionIds(text))) await this.userOf(id);
+  }
+
+  /** Names of the people a text @-mentions, by user id, as far as known. */
+  mentionNames(text: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const id of mentionIds(text)) {
+      const name = this.nameOf(id);
+      if (name) out[id] = name;
+    }
+    return out;
+  }
+
   private async userOf(
     id: string,
   ): Promise<{ name: string | null; bot: boolean }> {

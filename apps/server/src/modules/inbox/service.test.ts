@@ -50,6 +50,9 @@ vi.mock('./slack/source.js', () => ({
     link = (key: string) => `https://example.slack.com/archives/${key}`;
     createDraft = h.createDraft;
     deleteDraft = h.deleteDraft;
+    lookUpMentions = async () => undefined;
+    mentionNames = (text: string) =>
+      text.includes('<@U1>') ? { U1: 'Jane Jian' } : {};
     send = h.send;
     readConversation = async () => ({ messages: [] });
   },
@@ -211,7 +214,10 @@ describe('InboxService', () => {
         }
         expect(threadId).toBe('t-coupon');
         expect(text).toContain('交给你处理');
-        await inbox.draft(inbox.authorize(id, threadId), '已经在查了，稍等');
+        await inbox.draft(
+          inbox.authorize(id, threadId),
+          '<@U1> 已经在查了，稍等',
+        );
         return { ok: true, error: null };
       },
     );
@@ -225,12 +231,14 @@ describe('InboxService', () => {
     expect(c.binding?.nodeTitle).toBe('优惠券接口超时');
     expect(c.binding?.reason).toBe('同一个超时问题');
     expect(c.status).toBe('awaiting_approval');
-    expect(c.outgoing?.text).toBe('已经在查了，稍等');
+    expect(c.outgoing?.text).toBe('<@U1> 已经在查了，稍等');
+    // The names the page shows the draft's mentions as.
+    expect(c.outgoing?.mentions).toEqual({ U1: 'Jane Jian' });
     expect(c.outgoing?.draftInSource).toBe(true);
     expect(inbox.needsMe()).toBe(1);
     expect(h.notify).toHaveBeenCalledWith(
       expect.stringContaining('等你批准'),
-      '已经在查了，稍等',
+      '<@U1> 已经在查了，稍等',
     );
 
     const sent = await inbox.send(id, '已经在查了，稍等一下');

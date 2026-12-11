@@ -78,6 +78,8 @@ export const inboxOutgoingSchema = z.object({
   /** The same draft sits in Slack's own composer. */
   draftInSource: z.boolean(),
   sendError: z.string().nullable(),
+  /** Names of the people the draft's `<@U…>` mentions point at, by user id. */
+  mentions: z.record(z.string(), z.string()),
 });
 export type InboxOutgoing = z.infer<typeof inboxOutgoingSchema>;
 

@@ -24,6 +24,8 @@ import {
 import {
   conversationPlace,
   errorMessage,
+  mentionsToNames,
+  namesToMentions,
   nodePath,
   safeExternalUrl,
 } from './model';
@@ -98,13 +100,16 @@ function OutgoingCard({
   const textareaId = useId();
   const [edited, setEdited] = useState<string | null>(null);
   const [busy, setBusy] = useState<'send' | 'discard' | null>(null);
-  const value = edited ?? outgoing.text;
+  const value = edited ?? mentionsToNames(outgoing.text, outgoing.mentions);
 
   const run = async (action: 'send' | 'discard') => {
     setBusy(action);
     try {
       if (action === 'send') {
-        await sendInboxReply(conversation.id, value.trim());
+        await sendInboxReply(
+          conversation.id,
+          namesToMentions(value.trim(), outgoing.mentions),
+        );
         toast(text.sent, { tone: 'success' });
       } else {
         await discardInboxDraft(conversation.id);
@@ -353,7 +358,8 @@ export function ConversationDetail({
 
   return (
     <div className="flex flex-col gap-4 p-6">
-      <div className="flex items-start gap-2">
+      {/* Stays in view while the messages and the draft scroll under it. */}
+      <div className="bg-sidebar border-edge-default sticky top-0 z-10 -mx-6 -mt-6 flex items-start gap-2 border-b px-6 pt-6 pb-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h2 className="text-fg-default text-[17px] font-bold">
@@ -474,7 +480,8 @@ export function ConversationDetail({
 
       {outgoing ? (
         <OutgoingCard
-          key={outgoing.id}
+          // A new draft from the node replaces what was being edited.
+          key={`${outgoing.id}:${outgoing.updatedAt}`}
           conversation={conversation}
           outgoing={outgoing}
           onChanged={onChanged}

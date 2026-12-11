@@ -135,6 +135,33 @@ export function nodePath(ref: Pick<InboxNodeRef, 'canvasId' | 'nodeId'>) {
   return `/canvas/${encodeURIComponent(ref.canvasId)}?node=${encodeURIComponent(ref.nodeId)}`;
 }
 
+const MENTION = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
+
+/** A draft's Slack `<@U…>` mentions as `@name`, for reading and editing. */
+export function mentionsToNames(
+  text: string,
+  names: Readonly<Record<string, string>>,
+): string {
+  return text.replace(MENTION, (all, id: string) =>
+    names[id] ? `@${names[id]}` : all,
+  );
+}
+
+/** Back from `mentionsToNames`: each `@name` the draft had becomes `<@U…>`. */
+export function namesToMentions(
+  text: string,
+  names: Readonly<Record<string, string>>,
+): string {
+  // Longest first, so one name that starts another is not taken for it.
+  const entries = Object.entries(names).sort(
+    ([, a], [, b]) => b.length - a.length,
+  );
+  let out = text;
+  for (const [id, name] of entries)
+    out = out.split(`@${name}`).join(`<@${id}>`);
+  return out;
+}
+
 /** Only `http(s)` links from the Server are rendered as links. */
 export function safeExternalUrl(link: string): string | null {
   try {

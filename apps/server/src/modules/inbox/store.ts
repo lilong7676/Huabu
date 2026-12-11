@@ -30,7 +30,8 @@ const MAX_MESSAGES = 60;
 /** How long a seen item id is remembered for de-duplication. */
 const SEEN_TTL_MS = 14 * 86_400_000;
 
-export interface StoredOutgoing extends InboxOutgoing {
+/** Mention names are looked up when the draft is shown, not stored. */
+export interface StoredOutgoing extends Omit<InboxOutgoing, 'mentions'> {
   /** Slack draft id in the composer, when the draft was placed there. */
   draftId: string | null;
   /** Written in a full-mode turn and not held: goes out when the turn ends. */

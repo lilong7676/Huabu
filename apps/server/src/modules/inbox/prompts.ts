@@ -5,8 +5,11 @@
  * What the Inbox says to Agent nodes: the triage turn, the turn that hands a
  * conversation to a node, and the command guide served at /api/inbox/skill.
  * Agents reach the Inbox over HTTP with their existing reachback token; they
- * get no Slack credential and no way to send.
+ * get no Slack credential and only submit drafts (sent by the user, or by
+ * full mode when the turn ends).
  */
+
+import { draftCommand } from './draft-script.js';
 
 import type { StoredConversation } from './store.js';
 import type { InboxCandidate, InboxMode } from '@huabu/shared/inbox';
@@ -160,8 +163,8 @@ export function nodeTurn(input: {
       `curl -sS "$INBOX/agent/read?conversation=${encodeURIComponent(c.id)}" -H "Authorization: Bearer $HUABU_RFS_TOKEN" -H "X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID"`,
       '# 下载附件',
       `curl -sS -o <文件名> "$INBOX/agent/file?conversation=${encodeURIComponent(c.id)}&fileId=<附件 id>" -H "Authorization: Bearer $HUABU_RFS_TOKEN" -H "X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID"`,
-      '# 起草回复（再调一次就是改稿）：正文放进文件，原样作为 text/plain 提交；全托管下想等用户批准，URL 加 &hold=1',
-      `curl -sS -X POST "$INBOX/agent/draft?conversation=${encodeURIComponent(c.id)}" -H "Authorization: Bearer $HUABU_RFS_TOKEN" -H "X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID" -H "Content-Type: text/plain; charset=utf-8" --data-binary @reply.md`,
+      '# 起草回复（再调一次就是改稿）：照抄这条命令，单独执行，不要和别的命令拼在一起；全托管下想等用户批准，对话 id 后面加 --hold',
+      draftCommand(c.id),
       '# 不用回',
       `inbox done <<'EOF'\n{"conversation":"${c.id}","reason":"一句话原因"}\nEOF`,
       '# 这事不归你管：退回分诊',
@@ -190,7 +193,7 @@ export function skillText(): string {
   return [
     '# Huabu Inbox：Agent 命令',
     '',
-    'Inbox 把外部渠道（目前是 Slack）里找用户的对话交给 Agent 节点。你拿不到 Slack 凭证，也不能发送；发送只由用户在 Inbox 页面批准。',
+    'Inbox 把外部渠道（目前是 Slack）里找用户的对话交给 Agent 节点。你拿不到 Slack 凭证，只能提交草稿：半托管时由用户在 Inbox 页面批准后发出，全托管时本轮结束后直接发出。',
     '每个命令都要带 `Authorization: Bearer $HUABU_RFS_TOKEN` 和 `X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID`，只能操作交给你的对话（分诊节点只能 route）。',
     '',
     '```bash',
@@ -201,7 +204,7 @@ export function skillText(): string {
     '|---|---|',
     '| 读全文 | `GET $INBOX/agent/read?conversation=<id>` → Markdown |',
     '| 附件 | `GET $INBOX/agent/file?conversation=<id>&fileId=<id>` → 文件内容 |',
-    '| 起草 | `POST $INBOX/agent/draft?conversation=<id>`，body 为 text/plain 正文；或 JSON `{"conversation","text","hold"}`。全托管时本轮结束后直接发出，加 `hold`（或 URL `&hold=1`）则等用户批准 |',
+    `| 起草 | 单独执行 \`${draftCommand('<对话 id>').split('\n')[0]}\`，heredoc 里是回复正文，再调一次就是改稿。全托管时本轮结束后直接发出，对话 id 后加 \`--hold\` 则等用户批准 |`,
     '| 不用回 | `inbox done` JSON `{"conversation","reason"}` |',
     '| 结束 | `inbox close` JSON `{"conversation","reason"}` |',
     '| 退回分诊 | `inbox handoff` JSON `{"conversation","reason"}` |',

@@ -74,3 +74,19 @@ export function timetableSwitch(
     prev !== null && s.mode === prev.manual && m.mode !== prev.mode;
   return { seen, announce: byTimetable ? m : null };
 }
+
+/** Credential shapes a full-mode reply must never carry out unseen. */
+const SECRET_PATTERNS = [
+  /xox[abposcdr]-[A-Za-z0-9-]{10,}/, // Slack tokens and cookies
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bAKIA[0-9A-Z]{16}\b/, // AWS access key id
+  /\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}/,
+  /\bsk-[A-Za-z0-9_-]{20,}/, // OpenAI / Anthropic style API keys
+  /\bAIza[0-9A-Za-z_-]{35}\b/, // Google API key
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, // JWT
+];
+
+/** Full mode holds a reply that looks like it carries a credential. */
+export function looksLikeSecret(text: string): boolean {
+  return SECRET_PATTERNS.some((p) => p.test(text));
+}

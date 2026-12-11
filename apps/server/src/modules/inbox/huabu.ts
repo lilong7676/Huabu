@@ -116,6 +116,23 @@ export async function readNode(
   };
 }
 
+/** An Agent node's title lives on its conversation, not on the node. */
+async function nodeTitle(
+  canvasId: string,
+  threadId: string | undefined,
+  node: CanvasNode,
+): Promise<string> {
+  if (threadId) {
+    try {
+      const { title } = await conversationTitleService.get(canvasId, threadId);
+      if (title) return title;
+    } catch (err) {
+      log.warn({ err: String(err) }, '[inbox] could not read a node title');
+    }
+  }
+  return labelOf(node);
+}
+
 /** Agent (question) nodes of one Space, in the current Workspace scope. */
 export async function listAgentNodes(
   workspaceId: string,
@@ -139,7 +156,7 @@ export async function listAgentNodes(
       spaceTitle: title,
       nodeId: node.id,
       threadId: data.threadId ?? null,
-      title: labelOf(node),
+      title: await nodeTitle(canvasId, data.threadId, node),
       content: data.content ?? '',
       lastActivityAt: data.lastActivityAt ?? 0,
       status: data.status ?? 'idle',

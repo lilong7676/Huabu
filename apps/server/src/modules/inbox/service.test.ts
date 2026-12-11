@@ -49,6 +49,11 @@ vi.mock('./slack/source.js', () => ({
   },
 }));
 
+vi.mock('./draft-script.js', () => ({
+  installDraftScript: async () => undefined,
+  draftCommand: (c: string) => `huabu-inbox-draft ${c}`,
+}));
+
 vi.mock('./huabu.js', () => ({
   activeWorkspace: () => ({ workspaceId: 'ws1', name: 'Work' }),
   inWorkspace: (_ws: string, fn: () => unknown) => fn(),
@@ -314,6 +319,22 @@ describe('InboxService', () => {
       await arrive();
       expect(h.send).not.toHaveBeenCalled();
       expect(inbox.list()[0]?.status).toBe('awaiting_approval');
+    });
+
+    it('holds a full-mode reply that looks like a credential', async () => {
+      inbox.store.setSettings({ ...inbox.settings, mode: 'full' });
+      routeThen(async (threadId) => {
+        await inbox.draft(
+          inbox.authorize(id, threadId),
+          'token 在这：xoxc-1234567890-abcdef',
+        );
+      });
+      await arrive();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(inbox.list()[0]).toMatchObject({
+        status: 'awaiting_approval',
+        statusNote: expect.stringContaining('凭证'),
+      });
     });
 
     it('does not send when the full-mode turn fails', async () => {

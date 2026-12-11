@@ -16,6 +16,7 @@ import {
   requestDesktopSlackLogin,
   slackCredentials,
 } from './desktop.js';
+import { installDraftScript } from './draft-script.js';
 import {
   activeWorkspace,
   createAgentNode,
@@ -29,7 +30,12 @@ import {
   spaceExists,
   type AgentNodeInfo,
 } from './huabu.js';
-import { globalMode, resolveMode, timetableSwitch } from './mode.js';
+import {
+  globalMode,
+  looksLikeSecret,
+  resolveMode,
+  timetableSwitch,
+} from './mode.js';
 import { nodeTurn, transcript, triageTurn } from './prompts.js';
 import { SlackSource, type IncomingMessage } from './slack/source.js';
 import {
@@ -130,6 +136,9 @@ export class InboxService {
       else if (c.pending.length && c.binding) this.scheduleDispatch(c.id);
     }
     this.refreshFollow();
+    await installDraftScript().catch((err) =>
+      log.warn({ err: String(err) }, '[inbox] draft command not installed'),
+    );
     this.sweepTimer = setInterval(() => this.sweep(), SWEEP_MS);
     this.checkTimetable();
     this.modeTimer = setInterval(() => this.checkTimetable(), 30_000);
@@ -562,6 +571,12 @@ export class InboxService {
     }
     if (!result.ok) {
       this.setStatus(after, 'error', `节点这一轮出错：${result.error}`);
+    } else if (auto && looksLikeSecret(auto.text)) {
+      this.setStatus(
+        after,
+        'awaiting_approval',
+        '草稿里像是有凭证，全托管没有发出，等你看过',
+      );
     } else if (auto) {
       await this.sendOutgoing(after, auto.text, true).catch(() => undefined);
     } else if (after.status === 'processing') {

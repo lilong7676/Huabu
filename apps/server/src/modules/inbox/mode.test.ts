@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { globalMode, resolveMode, timetableSwitch } from './mode.js';
+import {
+  globalMode,
+  looksLikeSecret,
+  resolveMode,
+  timetableSwitch,
+} from './mode.js';
 
 const lunch = {
   mode: 'semi' as const,
@@ -71,5 +76,16 @@ describe('timetableSwitch', () => {
       at(10, 14, 0),
     );
     expect(byHand.announce).toBeNull();
+  });
+});
+
+describe('looksLikeSecret', () => {
+  it('catches credential shapes and lets ordinary replies through', () => {
+    expect(looksLikeSecret('cookie: xoxd-abcdef1234567890')).toBe(true);
+    expect(looksLikeSecret('-----BEGIN OPENSSH PRIVATE KEY-----')).toBe(true);
+    expect(looksLikeSecret('key AKIAABCDEFGHIJKLMNOP')).toBe(true);
+    expect(looksLikeSecret('sk-ant-api03-abcdefghijklmnopqrstuv')).toBe(true);
+    expect(looksLikeSecret('PR #1039 已合并，v0.3.8 已上线')).toBe(false);
+    expect(looksLikeSecret('see https://example.com/xox-guide')).toBe(false);
   });
 });

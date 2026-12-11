@@ -17,6 +17,7 @@ import type {
   InboxBinding,
   InboxConversationStatus,
   InboxMessage,
+  InboxMode,
   InboxNodeRef,
   InboxOutgoing,
   InboxSettings,
@@ -32,6 +33,8 @@ const SEEN_TTL_MS = 14 * 86_400_000;
 export interface StoredOutgoing extends InboxOutgoing {
   /** Slack draft id in the composer, when the draft was placed there. */
   draftId: string | null;
+  /** Written in a full-mode turn and not held: goes out when the turn ends. */
+  autoSend: boolean;
 }
 
 export interface StoredBinding extends InboxBinding {
@@ -66,6 +69,10 @@ export interface StoredConversation {
   followUntil: number | null;
   /** The node marked the conversation in its latest turn (draft/done/…). */
   actedInTurn: boolean;
+  /** Mode set on this conversation; null follows its node, then global. */
+  mode: InboxMode | null;
+  /** The mode in force when the running (or last) node turn started. */
+  turnMode: InboxMode | null;
 }
 
 export interface InboxMeta {
@@ -80,6 +87,10 @@ export interface InboxMeta {
   triageThreadId: string | null;
   rulesNode: InboxNodeRef | null;
   doneFrame: InboxNodeRef | null;
+  /** Mode set on a node (`canvasId/nodeId`), for all its conversations. */
+  nodeModes: Record<string, InboxMode>;
+  /** The global mode last seen in force, to tell timetable switches. */
+  modeSeen: { manual: InboxMode; mode: InboxMode } | null;
   account: {
     teamName: string;
     userId: string;
@@ -103,7 +114,16 @@ export const DEFAULT_SETTINGS: InboxSettings = {
   profileId: null,
   handlingNotes: '',
   followDays: 3,
-  notify: { approval: true, question: true, error: true, connection: true },
+  mode: 'semi',
+  autoFull: null,
+  signReplies: true,
+  notify: {
+    approval: true,
+    question: true,
+    error: true,
+    connection: true,
+    autoSent: true,
+  },
 };
 
 function emptyState(): StateFile {
@@ -122,6 +142,8 @@ function emptyState(): StateFile {
       triageThreadId: null,
       rulesNode: null,
       doneFrame: null,
+      nodeModes: {},
+      modeSeen: null,
       account: null,
     },
   };

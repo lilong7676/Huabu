@@ -15,7 +15,7 @@ import {
   type InboxFilter,
   type InboxGroup,
 } from './model';
-import { SlackMark, StatusPill } from './parts';
+import { FullAutoPill, SlackMark, StatusPill } from './parts';
 import { formatAgo, useInboxText } from './text';
 
 import type { InboxConversation } from '@huabu/shared/inbox';
@@ -83,7 +83,13 @@ function ConversationRow({
         <span className="text-fg-muted truncate">{conversation.lastText}</span>
         <RouteLine conversation={conversation} />
       </span>
-      <StatusPill status={conversation.status} note={conversation.statusNote} />
+      <span className="flex items-center justify-end gap-1.5">
+        {conversation.effectiveMode === 'full' ? <FullAutoPill /> : null}
+        <StatusPill
+          status={conversation.status}
+          note={conversation.statusNote}
+        />
+      </span>
       <span className="text-fg-subtle text-right text-xs">
         {formatAgo(conversation.lastAt, text)}
       </span>

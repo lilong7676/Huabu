@@ -10,6 +10,7 @@ Slack web client session (xoxc token + d cookie, SecretStore)
        unbound conversation -> the "Inbox 分诊" Agent node in the Inbox Space
   -> Agent node: read / file / draft / done / handoff / close over /api/inbox/agent/*
   -> Inbox page: the user approves, edits or discards the draft; only then does the server send
+     (full mode: the server sends a draft itself when the node's turn ends)
 ```
 
 ## Code layout
@@ -34,8 +35,14 @@ A handling turn that ends without `draft`, `done`, `handoff` or `close` means th
 
 ## Agent commands
 
-Agents call `/api/inbox/agent/*` with their existing reachback token (`HUABU_RFS_TOKEN`) and `X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID`. The server compares that thread with the conversation's binding (or the triage node's thread for `route`) before acting. Agents get no Slack credential and no send command; `draft` places the text both in the Inbox and as a Slack draft in that thread, and only the user's approval in the Inbox sends it. In local mode the thread header is self-declared by processes the owner already trusts with the machine token. Bubble admits agent credentials on RFS routes only, so the agent commands work in local mode only. Slack messages are quoted to the Agent as untrusted material.
+Agents call `/api/inbox/agent/*` with their existing reachback token (`HUABU_RFS_TOKEN`) and `X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID`. The server compares that thread with the conversation's binding (or the triage node's thread for `route`) before acting. Agents get no Slack credential and no send command; `draft` places the text both in the Inbox and as a Slack draft in that thread, and in semi mode only the user's approval in the Inbox sends it. An agent credential (the machine token included) is refused on every route outside `/agent/*` and `/skill`, so an Agent cannot send, approve, switch modes or change settings, whatever a Slack message asks it to do. In local mode the thread header is self-declared by processes the owner already trusts with the machine token. Bubble admits agent credentials on RFS routes only, so the agent commands work in local mode only. Slack messages are quoted to the Agent as untrusted material.
+
+## Modes
+
+Semi mode (the default) waits for the user's approval on every reply. Full mode sends a reply the node submits with `draft` when the node's turn ends, unless the node passes `hold`. The mode in force for a conversation is its own setting, else its node's (`meta.nodeModes`, for every conversation that node handles), else the global one; the global one is `settings.mode`, or full inside an `autoFull` window (minutes from local midnight, weekdays unless `weekends`) while `settings.mode` is semi. `mode.ts` holds these rules, after Sidekick's.
+
+A turn keeps the mode it started with (`turnMode`), and the node prompt states it; in full mode the prompt raises the bar and tells the node to ask or hold when unsure. A draft becomes `autoSend` only when written in a full-mode turn without `hold`. It is sent after the turn returns successfully; a failed turn, a restart, a handoff during the turn, or the user's own reply in Slack leave it waiting for approval or drop it. Switching to full mode never sends drafts already waiting. With `signReplies`, sent replies carry a Block Kit context line saying whether the user approved them or full mode sent them unseen. Every auto-sent reply raises a desktop notification, and so does a switch the timetable makes (checked every 30 s; `meta.modeSeen` tells it from a switch by hand).
 
 ## State
 
-`<dataDir>/inbox/state.json` holds settings, conversations (the last 60 messages each), the seen-message set (14 days), cached user and channel names, and the Inbox Space references. Writes are debounced and atomic. A server restart ends running turns, so conversations left "processing" become "awaiting answer" (or "awaiting approval" when a draft exists), and unbound ones are triaged again.
+`<dataDir>/inbox/state.json` holds settings, conversations (the last 60 messages each), the seen-message set (14 days), cached user and channel names, node modes, and the Inbox Space references. Writes are debounced and atomic. A server restart ends running turns, so conversations left "processing" become "awaiting answer" (or "awaiting approval" when a draft exists), and unbound ones are triaged again.

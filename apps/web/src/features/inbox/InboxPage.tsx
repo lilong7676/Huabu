@@ -7,7 +7,7 @@
  * See docs/proposals/inbox.md §8.
  */
 
-import { AlertTriangle, ArrowLeft } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Zap } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -23,18 +23,14 @@ import { ConversationDetail } from './ConversationDetail';
 import { ConversationList } from './ConversationList';
 import { InboxSettingsTab } from './InboxSettingsTab';
 import { errorMessage, type InboxFilter } from './model';
-import { SourceStateChip } from './parts';
-import { formatAgo, useInboxText } from './text';
+import { SEGMENTED, SourceStateChip } from './parts';
+import { formatAgo, formatClock, useInboxText } from './text';
 import { useInboxData } from './useInboxData';
 import { useSlackSignIn, type SlackSignIn } from './useSlackSignIn';
 
 import type { InboxStatus } from '@huabu/shared/inbox';
 
 type InboxTab = 'conversations' | 'settings';
-
-/** Segmented-control look shared with the Home page's Space filter. */
-const SEGMENTED =
-  'bg-hover [&_[aria-selected=true]]:bg-surface [&_[aria-selected=true]]:ring-edge-default [&_[aria-selected=true]:enabled:hover]:bg-surface gap-0 rounded-lg p-0.5 [&_[aria-selected=true]]:shadow-sm [&_[aria-selected=true]]:ring-1';
 
 /** Sign-in and degraded-connection notice above the tabs. */
 function ConnectionBanner({
@@ -92,6 +88,45 @@ function ConnectionBanner({
         ) : (
           <span className="text-fg-muted">{text.desktopOnly}</span>
         )
+      ) : null}
+    </div>
+  );
+}
+
+/** Full-auto notice above the tabs while the global mode in force is full. */
+function FullAutoBanner({
+  mode,
+  onOpenSettings,
+}: {
+  mode: InboxStatus['mode'];
+  /** Omit on the Settings tab itself. */
+  onOpenSettings?: () => void;
+}) {
+  const text = useInboxText();
+  if (mode.mode !== 'full') return null;
+  return (
+    <div
+      role="status"
+      className="bg-warning-bg border-warning-light text-warning-fg flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border px-4 py-3 text-[13px]"
+    >
+      <Zap aria-hidden className="size-4 shrink-0" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="font-semibold">
+          {mode.scheduled && mode.until !== null
+            ? text.bannerFullUntil(formatClock(mode.until, text))
+            : text.bannerFull}
+        </span>
+        <span className="text-fg-muted">{text.bannerFullHint}</span>
+      </div>
+      {onOpenSettings ? (
+        <Button
+          variant="outline"
+          tone="warning"
+          size="field"
+          onClick={onOpenSettings}
+        >
+          {text.bannerFullSettings}
+        </Button>
       ) : null}
     </div>
   );
@@ -178,6 +213,14 @@ export default function InboxPage() {
           </div>
 
           {status ? <ConnectionBanner status={status} signIn={signIn} /> : null}
+          {status ? (
+            <FullAutoBanner
+              mode={status.mode}
+              onOpenSettings={
+                tab === 'settings' ? undefined : () => setTab('settings')
+              }
+            />
+          ) : null}
 
           <TabGroup
             aria-label={text.tabsLabel}
@@ -221,7 +264,7 @@ export default function InboxPage() {
         </div>
       </main>
 
-      {tab === 'conversations' && selected ? (
+      {tab === 'conversations' && selected && status ? (
         <aside
           aria-label={selected.peerName ?? text.unknownPeer}
           className="border-edge-default bg-sidebar w-[420px] shrink-0 overflow-y-auto border-l"
@@ -229,6 +272,7 @@ export default function InboxPage() {
           <ConversationDetail
             key={selected.id}
             conversation={selected}
+            globalMode={status.mode}
             onClose={() => setSelectedId(null)}
             onChanged={refreshNow}
           />

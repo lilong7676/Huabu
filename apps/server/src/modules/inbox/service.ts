@@ -29,6 +29,7 @@ import {
   spaceExists,
   type AgentNodeInfo,
 } from './huabu.js';
+import { globalMode, resolveMode, timetableSwitch } from './mode.js';
 import { nodeTurn, transcript, triageTurn } from './prompts.js';
 import { SlackSource, type IncomingMessage } from './slack/source.js';
 import {
@@ -44,6 +45,9 @@ import type {
   InboxConversation,
   InboxConversationDetail,
   InboxConversationStatus,
+  InboxMessage,
+  InboxMode,
+  InboxModeSource,
   InboxNodeRef,
   InboxSettings,
   InboxStatus,
@@ -98,6 +102,7 @@ export class InboxService {
   private triageRunning = false;
   private sentTs = new Set<string>();
   private sweepTimer: NodeJS.Timeout | null = null;
+  private modeTimer: NodeJS.Timeout | null = null;
   private lastSourceState: string | null = null;
   private setup: Promise<void> | null = null;
   private signingIn = false;
@@ -113,15 +118,21 @@ export class InboxService {
   async start(): Promise<void> {
     // A server restart ends every running turn: say so instead of hanging.
     for (const c of this.store.conversations()) {
+      // A full-mode draft whose turn died is not sent unseen.
+      if (c.outgoing?.autoSend) c.outgoing.autoSend = false;
+      c.turnMode = null;
       if (c.status === 'processing' && !c.pending.length) {
         c.status = c.outgoing ? 'awaiting_approval' : 'awaiting_answer';
-        this.store.put(c);
+        c.statusNote = null;
       }
+      this.store.put(c);
       if (c.status === 'triaging' && !c.binding) this.triageQueue.push(c.id);
       else if (c.pending.length && c.binding) this.scheduleDispatch(c.id);
     }
     this.refreshFollow();
     this.sweepTimer = setInterval(() => this.sweep(), SWEEP_MS);
+    this.checkTimetable();
+    this.modeTimer = setInterval(() => this.checkTimetable(), 30_000);
     await this.source.start();
     if (this.store.meta.inboxSpace)
       void this.ensureSetup().catch((err) =>
@@ -133,6 +144,7 @@ export class InboxService {
   stop(): void {
     this.source.stop();
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    if (this.modeTimer) clearInterval(this.modeTimer);
     for (const t of this.mergeTimers.values()) clearTimeout(t);
     this.store.flush();
   }
@@ -144,8 +156,12 @@ export class InboxService {
       threadId: '',
     };
     const outgoing = c.outgoing
-      ? (({ draftId: _draftId, ...rest }) => rest)(c.outgoing)
+      ? (({ draftId: _draftId, autoSend: _autoSend, ...rest }) => rest)(
+          c.outgoing,
+        )
       : null;
+    const nodeMode = this.nodeModeOf(c);
+    const mode = this.modeOf(c);
     return {
       id: c.id,
       source: c.source,
@@ -164,7 +180,84 @@ export class InboxService {
       binding: c.binding ? (binding as InboxConversation['binding']) : null,
       outgoing,
       pendingCount: c.pending.length,
+      mode: c.mode ?? null,
+      nodeMode,
+      effectiveMode: mode.mode,
+      modeSource: mode.source,
     };
+  }
+
+  // ── modes ────────────────────────────────────────────────────────────
+
+  private nodeKey(b: { canvasId: string; nodeId: string }): string {
+    return `${b.canvasId}/${b.nodeId}`;
+  }
+
+  private nodeModeOf(c: StoredConversation): InboxMode | null {
+    return c.binding
+      ? (this.store.meta.nodeModes[this.nodeKey(c.binding)] ?? null)
+      : null;
+  }
+
+  /** The mode in force for a conversation right now. */
+  modeOf(c: StoredConversation): { mode: InboxMode; source: InboxModeSource } {
+    return resolveMode(
+      c.mode ?? null,
+      this.nodeModeOf(c),
+      globalMode(this.store.settings),
+    );
+  }
+
+  setConversationMode(id: string, mode: InboxMode | null): InboxConversation {
+    const c = this.require(id);
+    c.mode = mode;
+    c.updatedAt = Date.now();
+    this.store.put(c);
+    return this.toWire(c);
+  }
+
+  setNodeMode(id: string, mode: InboxMode | null): InboxConversation {
+    const c = this.require(id);
+    if (!c.binding)
+      throw new InboxError('not_bound', '这个对话还没有交给节点', 409);
+    const key = this.nodeKey(c.binding);
+    const nodeModes = { ...this.store.meta.nodeModes };
+    if (mode) nodeModes[key] = mode;
+    else delete nodeModes[key];
+    this.store.updateMeta({ nodeModes });
+    // Every conversation of that node changed; touch them for the page.
+    const now = Date.now();
+    for (const o of this.store.conversations())
+      if (o.binding && this.nodeKey(o.binding) === key) {
+        o.updatedAt = now;
+        this.store.put(o);
+      }
+    return this.toWire(c);
+  }
+
+  /** Tell the user when the timetable (not they) switched the global mode. */
+  private checkTimetable(): void {
+    const { seen, announce } = timetableSwitch(
+      this.store.meta.modeSeen,
+      this.store.settings,
+    );
+    const prev = this.store.meta.modeSeen;
+    if (!prev || prev.manual !== seen.manual || prev.mode !== seen.mode)
+      this.store.updateMeta({ modeSeen: seen });
+    if (!announce || !this.store.settings.notify.autoSent) return;
+    if (announce.mode === 'full') {
+      const until = announce.until
+        ? new Date(announce.until).toTimeString().slice(0, 5)
+        : '';
+      notifyDesktop(
+        'Inbox · 已切到全托管',
+        `定时全托管${until ? `到 ${until}` : ''}：节点起草的回复会直接发出。`,
+      );
+    } else
+      notifyDesktop(
+        'Inbox · 已切回半托管',
+        '全托管时段结束，之后的回复都要你批。',
+      );
   }
 
   list(): InboxConversation[] {
@@ -203,6 +296,7 @@ export class InboxService {
         lastCatchUp: s.lastCatchUp,
         signingIn: this.signingIn,
       },
+      mode: globalMode(this.store.settings),
       inboxSpace: this.store.meta.inboxSpace,
       triageNode: this.store.meta.triageNode,
       needsMe: this.needsMe(),
@@ -284,6 +378,8 @@ export class InboxService {
         handoffNote: null,
         followUntil: null,
         actedInTurn: false,
+        mode: null,
+        turnMode: null,
       };
     }
     c.messages.push({
@@ -429,12 +525,16 @@ export class InboxService {
     if (!c?.binding || !c.pending.length) return;
     const b = c.binding;
     const first = c.deliveredTs === null;
+    // A turn keeps the mode it started with, whatever changes meanwhile.
+    const turnMode = this.modeOf(c).mode;
     const text = nodeTurn({
       conversation: c,
       link: this.source.link(c.id),
       first,
       handlingNotes: this.store.settings.handlingNotes,
+      mode: turnMode,
     });
+    c.turnMode = turnMode;
     c.deliveredTs = c.messages.at(-1)?.ts ?? c.deliveredTs;
     c.pending = [];
     c.status = 'processing';
@@ -451,9 +551,19 @@ export class InboxService {
     }
     const after = this.store.get(id);
     if (!after) return;
-    if (after.binding?.nodeId !== b.nodeId) return; // handed elsewhere meanwhile
+    // Whatever happens next, this turn's draft is no longer sent on its own.
+    const auto = after.outgoing?.autoSend ? after.outgoing : null;
+    if (auto) auto.autoSend = false;
+    after.turnMode = null;
+    if (after.binding?.nodeId !== b.nodeId) {
+      // Handed elsewhere meanwhile: a full-mode draft waits for me instead.
+      this.store.put(after);
+      return;
+    }
     if (!result.ok) {
       this.setStatus(after, 'error', `节点这一轮出错：${result.error}`);
+    } else if (auto) {
+      await this.sendOutgoing(after, auto.text, true).catch(() => undefined);
     } else if (after.status === 'processing') {
       // The node ended its turn without a decision: it is asking me.
       this.setStatus(
@@ -840,13 +950,19 @@ export class InboxService {
     return c;
   }
 
-  async draft(c: StoredConversation, text: string): Promise<InboxConversation> {
+  async draft(
+    c: StoredConversation,
+    text: string,
+    hold = false,
+  ): Promise<InboxConversation> {
     const now = Date.now();
     const old = c.outgoing;
+    // Full mode sends when the turn ends; no Slack draft to clean up then.
+    const autoSend = c.turnMode === 'full' && !hold;
     let draftId: string | null = null;
     try {
       if (old?.draftId) await this.source.deleteDraft(old.draftId);
-      draftId = await this.source.createDraft(c.id, text);
+      if (!autoSend) draftId = await this.source.createDraft(c.id, text);
     } catch (err) {
       log.warn({ err: String(err) }, '[inbox] Slack draft not placed');
     }
@@ -858,9 +974,14 @@ export class InboxService {
       draftInSource: draftId !== null,
       sendError: null,
       draftId,
+      autoSend,
     };
     c.actedInTurn = true;
-    this.setStatus(c, 'awaiting_approval', null);
+    if (autoSend) {
+      c.statusNote = '全托管：本轮结束后直接发出';
+      c.updatedAt = now;
+      this.store.put(c);
+    } else this.setStatus(c, 'awaiting_approval', null);
     return this.toWire(c);
   }
 
@@ -902,42 +1023,76 @@ export class InboxService {
 
   // ── user actions ─────────────────────────────────────────────────────
 
+  /** The user approved (and maybe edited) the outgoing message. */
   async send(id: string, text: string): Promise<InboxConversation> {
     const c = this.require(id);
     if (!c.outgoing) throw new InboxError('no_outgoing', '没有待发消息', 409);
+    return this.sendOutgoing(c, text, false);
+  }
+
+  /** Post the outgoing message as me; `auto` when full mode sends it. */
+  private async sendOutgoing(
+    c: StoredConversation,
+    text: string,
+    auto: boolean,
+  ): Promise<InboxConversation> {
+    const outgoing = c.outgoing;
+    if (!outgoing) throw new InboxError('no_outgoing', '没有待发消息', 409);
+    const sign = this.store.settings.signReplies
+      ? auto
+        ? 'auto'
+        : 'approved'
+      : null;
     let ts: string;
     try {
-      ts = await this.source.send(c.id, text);
+      ts = await this.source.send(c.id, text, sign);
     } catch (err) {
-      c.outgoing.sendError = String((err as Error).message ?? err);
-      this.store.put(c);
+      outgoing.sendError = String((err as Error).message ?? err);
+      if (auto)
+        // Not sent: it waits for me like any draft.
+        this.setStatus(
+          c,
+          'awaiting_approval',
+          `全托管自动发送失败：${outgoing.sendError}`,
+        );
+      else this.store.put(c);
       throw new InboxError(
         'send_failed',
-        `发送失败：${c.outgoing.sendError}`,
+        `发送失败：${outgoing.sendError}`,
         502,
       );
     }
     this.sentTs.add(ts);
     this.store.markSeen(`slack:${c.channelId}:${ts}`);
-    if (c.outgoing.draftId)
-      await this.source.deleteDraft(c.outgoing.draftId).catch(() => undefined);
+    if (outgoing.draftId)
+      await this.source.deleteDraft(outgoing.draftId).catch(() => undefined);
     const now = Date.now();
-    c.messages.push({
+    const sent: InboxMessage = {
       id: `slack:${c.channelId}:${ts}`,
       ts,
       userId: this.source.myUserId,
       userName: null,
       text,
       mine: true,
+      ...(auto ? { auto: true } : {}),
       at: now,
       files: [],
-    });
+    };
+    // Slack's echo of this message can beat the send's own response.
+    const echoed = c.messages.findIndex((m) => m.id === sent.id);
+    if (echoed >= 0) c.messages[echoed] = sent;
+    else c.messages.push(sent);
     c.outgoing = null;
     c.lastAt = now;
     c.lastText = text;
     c.followUntil = now + this.store.settings.followDays * 86_400_000;
-    this.setStatus(c, 'following', null);
+    this.setStatus(c, 'following', auto ? '全托管已代你回复' : null);
     this.refreshFollow();
+    if (auto && this.store.settings.notify.autoSent)
+      notifyDesktop(
+        `Inbox · 全托管已代你回复 ${c.peerName ?? ''}`.trim(),
+        text.slice(0, 200),
+      );
     return this.toWire(c);
   }
 

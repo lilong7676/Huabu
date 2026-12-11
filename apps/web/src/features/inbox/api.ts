@@ -14,6 +14,8 @@ import type {
   InboxConversation,
   InboxConversationDetail,
   InboxListResponse,
+  InboxMode,
+  InboxModeRequest,
   InboxReassignRequest,
   InboxSendRequest,
   InboxSettings,
@@ -30,6 +32,8 @@ const paths = {
   discard: (id: string) => `/inbox/conversations/${enc(id)}/discard`,
   reassign: (id: string) => `/inbox/conversations/${enc(id)}/reassign`,
   close: (id: string) => `/inbox/conversations/${enc(id)}/close`,
+  mode: (id: string) => `/inbox/conversations/${enc(id)}/mode`,
+  nodeMode: (id: string) => `/inbox/conversations/${enc(id)}/node-mode`,
   candidates: '/inbox/candidates',
   settings: '/inbox/settings',
   slackSignIn: '/inbox/slack/sign-in',
@@ -104,6 +108,36 @@ export function closeInboxConversation(id: string): Promise<InboxConversation> {
   return apiFetch<InboxConversation>(paths.close(id), {
     method: 'POST',
     fallbackMessage: 'Failed to close the conversation',
+  });
+}
+
+/** Set the mode of this conversation; null follows its node. */
+export function setInboxConversationMode(
+  id: string,
+  mode: InboxMode | null,
+): Promise<InboxConversation> {
+  const body: InboxModeRequest = { mode };
+  return apiFetch<InboxConversation>(paths.mode(id), {
+    method: 'PUT',
+    json: body,
+    fallbackMessage: 'Failed to change the reply mode',
+  });
+}
+
+/**
+ * Set the mode of the node bound to this conversation, for all of its
+ * conversations; null follows the global mode. An unbound conversation
+ * answers 409 with code `not_bound`.
+ */
+export function setInboxNodeMode(
+  id: string,
+  mode: InboxMode | null,
+): Promise<InboxConversation> {
+  const body: InboxModeRequest = { mode };
+  return apiFetch<InboxConversation>(paths.nodeMode(id), {
+    method: 'PUT',
+    json: body,
+    fallbackMessage: 'Failed to change the reply mode of the node',
   });
 }
 

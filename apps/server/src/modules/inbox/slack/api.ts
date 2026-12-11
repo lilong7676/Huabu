@@ -259,11 +259,13 @@ export class SlackWebClient {
     channel: string,
     text: string,
     threadTs?: string,
+    blocks?: unknown[],
   ): Promise<{ ts: string }> {
     const r = await this.call<{ ts: string }>('chat.postMessage', {
       channel,
       text,
       thread_ts: threadTs,
+      ...(blocks ? { blocks: JSON.stringify(blocks) } : {}),
     });
     return { ts: r.ts };
   }

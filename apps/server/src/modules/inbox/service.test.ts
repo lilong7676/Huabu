@@ -179,7 +179,7 @@ describe('InboxService', () => {
     );
 
     const sent = await inbox.send(id, '已经在查了，稍等一下');
-    expect(h.send).toHaveBeenCalledWith(id, '已经在查了，稍等一下');
+    expect(h.send).toHaveBeenCalledWith(id, '已经在查了，稍等一下', 'approved');
     expect(h.deleteDraft).toHaveBeenCalledWith('Dr01');
     expect(sent.status).toBe('following');
     expect(sent.outgoing).toBeNull();
@@ -253,5 +253,103 @@ describe('InboxService', () => {
     expect(c.status).toBe('following');
     expect(c.outgoing).toBeNull();
     expect(h.deleteDraft).toHaveBeenCalledWith('Dr01');
+  });
+
+  describe('full mode', () => {
+    const id = 'slack:C1:1700000000.000100';
+    /** Route to a new node; the node turn runs `nodeTurn`. */
+    function routeThen(
+      nodeTurn: (threadId: string, text: string) => Promise<void>,
+      ok = true,
+    ) {
+      h.runTurn.mockImplementation(
+        async (_c: string, threadId: string, text: string) => {
+          if (threadId === 'thread:Inbox 分诊')
+            await inbox.route({ conversation: id, newTitle: 'n', reason: 'r' });
+          else await nodeTurn(threadId, text);
+          return ok ? { ok: true, error: null } : { ok: false, error: 'boom' };
+        },
+      );
+    }
+    async function arrive() {
+      h.sink!.onMessage(incoming());
+      await vi.advanceTimersByTimeAsync(1100);
+      await vi.advanceTimersByTimeAsync(1100);
+    }
+
+    it('sends the draft of a full-mode turn when the turn ends, signed as auto', async () => {
+      inbox.store.setSettings({ ...inbox.settings, mode: 'full' });
+      // Slack's echo of the reply arrives before the send returns.
+      h.send.mockImplementationOnce(async () => {
+        h.sink!.onMine(id, '1700000100.000100', '好的，已修');
+        return '1700000100.000100';
+      });
+      routeThen(async (threadId, text) => {
+        expect(text).toContain('全托管');
+        const c = await inbox.draft(
+          inbox.authorize(id, threadId),
+          '好的，已修',
+        );
+        expect(c.status).toBe('processing'); // not sent mid-turn
+        expect(h.send).not.toHaveBeenCalled();
+      });
+      await arrive();
+      expect(h.send).toHaveBeenCalledWith(id, '好的，已修', 'auto');
+      expect(inbox.detail(id).messages.filter((m) => m.mine)).toHaveLength(1);
+      expect(h.createDraft).not.toHaveBeenCalled();
+      const d = inbox.detail(id);
+      expect(d.status).toBe('following');
+      expect(d.messages.at(-1)).toMatchObject({ mine: true, auto: true });
+      expect(h.notify).toHaveBeenCalledWith(
+        expect.stringContaining('全托管已代你回复'),
+        '好的，已修',
+      );
+    });
+
+    it('waits for approval when the node holds the draft or the turn fails', async () => {
+      inbox.store.setSettings({ ...inbox.settings, mode: 'full' });
+      routeThen(async (threadId) => {
+        await inbox.draft(inbox.authorize(id, threadId), '要你确认', true);
+      });
+      await arrive();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(inbox.list()[0]?.status).toBe('awaiting_approval');
+    });
+
+    it('does not send when the full-mode turn fails', async () => {
+      inbox.store.setSettings({ ...inbox.settings, mode: 'full' });
+      routeThen(async (threadId) => {
+        await inbox.draft(inbox.authorize(id, threadId), '半截');
+      }, false);
+      await arrive();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(inbox.list()[0]?.status).toBe('error');
+    });
+
+    it('keeps the mode a turn started with, and lets a conversation override its node', async () => {
+      routeThen(async (threadId) => {
+        // Switching to full mid-turn does not send this semi draft unseen.
+        inbox.store.setSettings({ ...inbox.settings, mode: 'full' });
+        await inbox.draft(inbox.authorize(id, threadId), '草稿');
+      });
+      await arrive();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(inbox.list()[0]?.status).toBe('awaiting_approval');
+      expect(inbox.list()[0]?.effectiveMode).toBe('full');
+
+      const node = inbox.setNodeMode(id, 'semi');
+      expect(node).toMatchObject({
+        nodeMode: 'semi',
+        effectiveMode: 'semi',
+        modeSource: 'node',
+      });
+      const conv = inbox.setConversationMode(id, 'full');
+      expect(conv).toMatchObject({
+        mode: 'full',
+        effectiveMode: 'full',
+        modeSource: 'conversation',
+      });
+      expect(inbox.setConversationMode(id, null).modeSource).toBe('node');
+    });
   });
 });

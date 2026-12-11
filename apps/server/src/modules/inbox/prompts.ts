@@ -9,7 +9,7 @@
  */
 
 import type { StoredConversation } from './store.js';
-import type { InboxCandidate } from '@huabu/shared/inbox';
+import type { InboxCandidate, InboxMode } from '@huabu/shared/inbox';
 
 /** Shell prelude every command example uses. */
 export const SHELL_HELPER = [
@@ -117,13 +117,24 @@ export function triageTurn(input: {
   return out.join('\n');
 }
 
+/** What this turn's mode means for a draft (after Sidekick's FULL_MODE_RULES). */
+function modeRules(mode: InboxMode): string {
+  return mode === 'full'
+    ? [
+        '**这一轮是全托管**：你用 draft 提交的回复，会在本轮结束后直接以用户的名义发出，不再经过用户确认。',
+        '门槛因此更高：只在结论有出处、不含时间排期范围等承诺、不替用户拍板时才提交；拿不准就别提交，直接在这里问用户；有草稿但想让用户过目，提交时加 hold（等用户批准）。',
+      ].join('\n')
+    : '这一轮是半托管：你起草的回复都要用户在 Inbox 里批准后才发出。';
+}
+
 export function nodeTurn(input: {
   conversation: StoredConversation;
   link: string;
   first: boolean;
   handlingNotes: string;
+  mode: InboxMode;
 }): string {
-  const { conversation: c, link, first, handlingNotes } = input;
+  const { conversation: c, link, first, handlingNotes, mode } = input;
   const out: string[] = [];
   if (first) {
     out.push(
@@ -141,14 +152,15 @@ export function nodeTurn(input: {
         '查清楚再回。需要回复就起草，等用户批准；拿不准、要用户拍板的，直接在这里问用户。',
       '',
       '## 怎么回应',
-      '你只能起草，发送由用户在 Inbox 里批准。不要用任何别的方式在 Slack 里发消息。',
+      '你只能通过 draft 提交回复，不要用任何别的方式在 Slack 里发消息。',
+      modeRules(mode),
       '```bash',
       SHELL_HELPER,
       '# 读对话全文（含附件 id）',
       `curl -sS "$INBOX/agent/read?conversation=${encodeURIComponent(c.id)}" -H "Authorization: Bearer $HUABU_RFS_TOKEN" -H "X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID"`,
       '# 下载附件',
       `curl -sS -o <文件名> "$INBOX/agent/file?conversation=${encodeURIComponent(c.id)}&fileId=<附件 id>" -H "Authorization: Bearer $HUABU_RFS_TOKEN" -H "X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID"`,
-      '# 起草回复（再调一次就是改稿）：正文放进文件，原样作为 text/plain 提交',
+      '# 起草回复（再调一次就是改稿）：正文放进文件，原样作为 text/plain 提交；全托管下想等用户批准，URL 加 &hold=1',
       `curl -sS -X POST "$INBOX/agent/draft?conversation=${encodeURIComponent(c.id)}" -H "Authorization: Bearer $HUABU_RFS_TOKEN" -H "X-Huabu-Host-Thread-Id: $HUABU_THREAD_ID" -H "Content-Type: text/plain; charset=utf-8" --data-binary @reply.md`,
       '# 不用回',
       `inbox done <<'EOF'\n{"conversation":"${c.id}","reason":"一句话原因"}\nEOF`,
@@ -157,7 +169,9 @@ export function nodeTurn(input: {
       '# 事情了结、不用再跟',
       `inbox close <<'EOF'\n{"conversation":"${c.id}","reason":""}\nEOF`,
       '```',
-      '起草之后在回复里说一句「草稿在 Inbox 里等你批准」。',
+      mode === 'full'
+        ? '提交之后在回复里说一句你回了什么；用了 hold 就说「草稿在 Inbox 里等你批准」。'
+        : '起草之后在回复里说一句「草稿在 Inbox 里等你批准」。',
     );
     return out.join('\n');
   }
@@ -166,6 +180,7 @@ export function nodeTurn(input: {
     UNTRUSTED,
     quote(c, c.deliveredTs),
     '',
+    modeRules(mode),
     `照之前的方式处理（draft / done / handoff / close，命令见 \`curl -sS "$INBOX/skill"\`）。`,
   );
   return out.join('\n');
@@ -186,7 +201,7 @@ export function skillText(): string {
     '|---|---|',
     '| 读全文 | `GET $INBOX/agent/read?conversation=<id>` → Markdown |',
     '| 附件 | `GET $INBOX/agent/file?conversation=<id>&fileId=<id>` → 文件内容 |',
-    '| 起草 | `POST $INBOX/agent/draft?conversation=<id>`，body 为 text/plain 正文；或 JSON `{"conversation","text"}` |',
+    '| 起草 | `POST $INBOX/agent/draft?conversation=<id>`，body 为 text/plain 正文；或 JSON `{"conversation","text","hold"}`。全托管时本轮结束后直接发出，加 `hold`（或 URL `&hold=1`）则等用户批准 |',
     '| 不用回 | `inbox done` JSON `{"conversation","reason"}` |',
     '| 结束 | `inbox close` JSON `{"conversation","reason"}` |',
     '| 退回分诊 | `inbox handoff` JSON `{"conversation","reason"}` |',

@@ -22,6 +22,23 @@ export type InboxConversationStatus = z.infer<
   typeof inboxConversationStatusSchema
 >;
 
+/**
+ * Who approves a reply. `semi`: every reply waits for the user. `full`: a
+ * reply the node submits goes out when its turn ends, unless the node holds
+ * it for approval.
+ */
+export const inboxModeSchema = z.enum(['semi', 'full']);
+export type InboxMode = z.infer<typeof inboxModeSchema>;
+
+/** Where a conversation's mode in force comes from, most specific first. */
+export const inboxModeSourceSchema = z.enum([
+  'conversation',
+  'node',
+  'global',
+  'schedule',
+]);
+export type InboxModeSource = z.infer<typeof inboxModeSourceSchema>;
+
 export const inboxNodeRefSchema = z.object({
   workspaceId: z.string().min(1).max(200),
   canvasId: z.string().min(1).max(200),
@@ -46,6 +63,8 @@ export const inboxMessageSchema = z.object({
   userName: z.string().nullable(),
   text: z.string(),
   mine: z.boolean(),
+  /** Sent by the Inbox in full mode, without the user's review. */
+  auto: z.boolean().optional(),
   at: z.number(),
   files: z.array(z.object({ id: z.string(), name: z.string() })),
 });
@@ -81,6 +100,13 @@ export const inboxConversationSchema = z.object({
   binding: inboxBindingSchema.nullable(),
   outgoing: inboxOutgoingSchema.nullable(),
   pendingCount: z.number(),
+  /** Set on this conversation; null follows its node, then the global mode. */
+  mode: inboxModeSchema.nullable(),
+  /** Set on the bound node, for all its conversations; null follows global. */
+  nodeMode: inboxModeSchema.nullable(),
+  /** The mode in force now, and which setting decided it. */
+  effectiveMode: inboxModeSchema,
+  modeSource: inboxModeSourceSchema,
 });
 export type InboxConversation = z.infer<typeof inboxConversationSchema>;
 
@@ -125,6 +151,12 @@ export const inboxStatusSchema = z.object({
       })
       .nullable(),
   }),
+  /** The global mode in force now; `until` ends a scheduled full window. */
+  mode: z.object({
+    mode: inboxModeSchema,
+    scheduled: z.boolean(),
+    until: z.number().nullable(),
+  }),
   inboxSpace: inboxNodeRefSchema.omit({ nodeId: true }).nullable(),
   triageNode: inboxNodeRefSchema.nullable(),
   needsMe: z.number(),
@@ -140,11 +172,40 @@ export const inboxSettingsSchema = z
     profileId: z.string().max(255).nullable(),
     handlingNotes: z.string().max(4000),
     followDays: z.number().int().min(1).max(30),
+    /** Global mode set by hand; `full` stays full whatever the schedule says. */
+    mode: inboxModeSchema,
+    /**
+     * Full mode on a timetable while `mode` is `semi`, e.g. the lunch break.
+     * Minutes from local midnight, [start, end); weekdays only unless
+     * `weekends`. null: no timetable.
+     */
+    autoFull: z
+      .object({
+        windows: z
+          .array(
+            z
+              .object({
+                start: z.number().int().min(0).max(1439),
+                end: z.number().int().min(1).max(1440),
+              })
+              .refine((w) => w.start < w.end, {
+                message: 'A time window must start before it ends',
+              }),
+          )
+          .min(1)
+          .max(6),
+        weekends: z.boolean(),
+      })
+      .nullable(),
+    /** Put a signature line above replies the Inbox sends. */
+    signReplies: z.boolean(),
     notify: z.object({
       approval: z.boolean(),
       question: z.boolean(),
       error: z.boolean(),
       connection: z.boolean(),
+      /** A reply went out in full mode; a timetable switched the mode. */
+      autoSent: z.boolean(),
     }),
   })
   .strict();
@@ -167,6 +228,12 @@ export const inboxReassignRequestSchema = z
   })
   .strict();
 export type InboxReassignRequest = z.infer<typeof inboxReassignRequestSchema>;
+
+/** `PUT /conversations/:id/mode` and `/conversations/:id/node-mode`. */
+export const inboxModeRequestSchema = z
+  .object({ mode: inboxModeSchema.nullable() })
+  .strict();
+export type InboxModeRequest = z.infer<typeof inboxModeRequestSchema>;
 
 export const inboxCandidateSchema = inboxNodeRefSchema.extend({
   title: z.string(),
@@ -195,6 +262,8 @@ export const inboxAgentDraftRequestSchema = z
   .object({
     conversation: z.string().min(1).max(300),
     text: z.string().trim().min(1).max(40000),
+    /** In full mode, wait for the user's approval anyway. */
+    hold: z.boolean().optional(),
   })
   .strict();
 

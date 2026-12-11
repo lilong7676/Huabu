@@ -198,3 +198,35 @@ export function slackToPlain(
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&');
 }
+
+export const SIGN_APPROVED =
+  ':speaking_head_in_silhouette: Drafted by Huabu · approved by me';
+export const SIGN_AUTO =
+  ':speaking_head_in_silhouette: Auto-reply by Huabu · not yet reviewed by me';
+const SECTION_MAX = 3000; // Slack's limit for one section's text
+
+/**
+ * A reply as Block Kit: a grey signature line, then the text in sections
+ * small enough for Slack (after Sidekick's `replyBlocks`).
+ */
+export function replyBlocks(text: string, auto: boolean): unknown[] {
+  const sections: string[] = [];
+  let rest = text;
+  while (rest.length > SECTION_MAX) {
+    const cut = rest.lastIndexOf('\n', SECTION_MAX);
+    const at = cut > SECTION_MAX / 2 ? cut : SECTION_MAX;
+    sections.push(rest.slice(0, at));
+    rest = rest.slice(at).replace(/^\n/, '');
+  }
+  sections.push(rest);
+  return [
+    {
+      type: 'context',
+      elements: [{ type: 'mrkdwn', text: auto ? SIGN_AUTO : SIGN_APPROVED }],
+    },
+    ...sections.map((t) => ({
+      type: 'section',
+      text: { type: 'mrkdwn', text: t },
+    })),
+  ];
+}

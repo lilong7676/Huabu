@@ -26,6 +26,7 @@ import {
   permalink,
   mentionIds,
   pickKind,
+  replyBlocks,
   slackToPlain,
   threadTsFromPermalink,
   type RawMessage,
@@ -542,10 +543,20 @@ export class SlackSource {
     await this.requireClient().deleteDraft(draftId);
   }
 
-  async send(key: string, text: string): Promise<string> {
+  /** Post as me; `sign` adds the signature line (approved or auto). */
+  async send(
+    key: string,
+    text: string,
+    sign: 'approved' | 'auto' | null = null,
+  ): Promise<string> {
     const client = this.requireClient();
     const [, channel, threadTs] = key.split(':');
-    const r = await client.postMessage(channel!, text, threadTs);
+    const r = await client.postMessage(
+      channel!,
+      text,
+      threadTs,
+      sign ? replyBlocks(text, sign === 'auto') : undefined,
+    );
     return r.ts;
   }
 

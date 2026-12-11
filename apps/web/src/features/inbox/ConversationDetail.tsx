@@ -2,9 +2,10 @@
 // Licensed under the MIT license.
 
 import { Paperclip, X } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
+import { ApiError } from '@/api/_client';
 import { Button } from '@/components/Common/Button';
 import { cn } from '@/components/Common/cn';
 import { Loading } from '@/components/Common/Loading';
@@ -17,6 +18,8 @@ import {
   discardInboxDraft,
   getInboxConversation,
   sendInboxReply,
+  setInboxConversationMode,
+  setInboxNodeMode,
 } from './api';
 import {
   conversationPlace,
@@ -24,14 +27,16 @@ import {
   nodePath,
   safeExternalUrl,
 } from './model';
-import { Dot, StatusPill } from './parts';
+import { Dot, ModePicker, StatusPill } from './parts';
 import { ReassignModal } from './ReassignModal';
 import { formatClock, useInboxText } from './text';
 
 import type {
   InboxConversation,
   InboxMessage,
+  InboxMode,
   InboxOutgoing,
+  InboxStatus,
 } from '@huabu/shared/inbox';
 
 const LINK_BUTTON =
@@ -51,6 +56,9 @@ function MessageBubble({ message }: { message: InboxMessage }) {
       <div className="text-fg-subtle text-xs">
         {message.mine ? text.me : (message.userName ?? text.unknownPeer)} ·{' '}
         {formatClock(message.at, text)}
+        {message.mine && message.auto ? (
+          <span className="text-warning-fg"> · {text.sentByFullAuto}</span>
+        ) : null}
       </div>
       <div className="text-fg-default text-sm break-words whitespace-pre-wrap">
         {message.text}
@@ -164,6 +172,112 @@ function OutgoingCard({
       {outgoing.draftInSource ? (
         <p className="text-fg-subtle text-xs">{text.draftInSource}</p>
       ) : null}
+      {conversation.effectiveMode === 'full' ? (
+        <p className="text-warning-fg text-xs">{text.draftBeforeFull}</p>
+      ) : null}
+    </section>
+  );
+}
+
+type ModeTarget = 'conversation' | 'node';
+
+/**
+ * "回复方式": the mode of this conversation, the mode of its node (for all the
+ * node's conversations), and which setting is in force now.
+ */
+function ReplyModeBlock({
+  conversation,
+  globalMode,
+  onSaved,
+  onChanged,
+}: {
+  conversation: InboxConversation;
+  globalMode: InboxStatus['mode'];
+  onSaved: (next: InboxConversation) => void;
+  onChanged: () => void;
+}) {
+  const text = useInboxText();
+  const [busy, setBusy] = useState<{
+    target: ModeTarget;
+    mode: InboxMode | null;
+  } | null>(null);
+  const { binding } = conversation;
+
+  const change = async (target: ModeTarget, mode: InboxMode | null) => {
+    if (busy) return;
+    setBusy({ target, mode });
+    try {
+      onSaved(
+        target === 'conversation'
+          ? await setInboxConversationMode(conversation.id, mode)
+          : await setInboxNodeMode(conversation.id, mode),
+      );
+    } catch (failure) {
+      toast(
+        failure instanceof ApiError && failure.code === 'not_bound'
+          ? text.notBound
+          : errorMessage(failure),
+        { tone: 'danger' },
+      );
+      onChanged();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const until =
+    globalMode.scheduled && globalMode.until !== null
+      ? formatClock(globalMode.until, text)
+      : null;
+  // Show the choice being saved right away.
+  const shown = (target: ModeTarget, value: InboxMode | null) =>
+    busy?.target === target ? busy.mode : value;
+
+  return (
+    <section
+      aria-label={text.replies}
+      aria-busy={busy !== null}
+      className="bg-surface border-edge-default flex flex-col gap-2.5 rounded-[10px] border px-3 py-2.5"
+    >
+      <span className="text-fg-subtle text-xs">{text.replies}</span>
+      <div className="flex flex-col gap-1">
+        <span className="text-fg-muted text-[13px]">
+          {text.modeThisConversation}
+        </span>
+        <ModePicker
+          label={text.modeThisConversation}
+          value={shown('conversation', conversation.mode)}
+          inheritLabel={binding ? text.modeFollowNode : text.modeFollowGlobal}
+          onChange={(mode) => void change('conversation', mode)}
+        />
+      </div>
+      {binding ? (
+        <div className="flex flex-col gap-1">
+          <span className="text-fg-muted text-[13px] break-words">
+            {text.modeNodeAll(binding.nodeTitle)}
+          </span>
+          <ModePicker
+            label={text.modeNodeAll(binding.nodeTitle)}
+            value={shown('node', conversation.nodeMode)}
+            inheritLabel={text.modeFollowGlobal}
+            onChange={(mode) => void change('node', mode)}
+          />
+        </div>
+      ) : null}
+      <p
+        className={cn(
+          'inline-flex items-center gap-1.5 text-[13px]',
+          conversation.effectiveMode === 'full'
+            ? 'text-warning-fg'
+            : 'text-fg-muted',
+        )}
+      >
+        {busy ? <Spinner size="xs" /> : null}
+        {text.modeInForce(
+          text.modeName[conversation.effectiveMode],
+          text.modeSource(conversation.modeSource, until),
+        )}
+      </p>
     </section>
   );
 }
@@ -174,11 +288,13 @@ function OutgoingCard({
  * page's 3-second poll; the messages are re-read whenever it changes.
  */
 export function ConversationDetail({
-  conversation,
+  conversation: polled,
+  globalMode,
   onClose,
   onChanged,
 }: {
   conversation: InboxConversation;
+  globalMode: InboxStatus['mode'];
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -188,7 +304,19 @@ export function ConversationDetail({
   const [messagesError, setMessagesError] = useState<string | null>(null);
   const [reassigning, setReassigning] = useState(false);
   const [closing, setClosing] = useState(false);
+  // The conversation a mode change returned, shown until the next poll
+  // replaces the one it was saved against.
+  const [saved, setSaved] = useState<{
+    base: InboxConversation;
+    next: InboxConversation;
+  } | null>(null);
+  const conversation = saved?.base === polled ? saved.next : polled;
   const { binding, outgoing } = conversation;
+  // Read when a save returns, so a poll that landed meanwhile is the base.
+  const latestPolled = useRef(polled);
+  useEffect(() => {
+    latestPolled.current = polled;
+  }, [polled]);
   const slackUrl = safeExternalUrl(conversation.link);
 
   useEffect(() => {
@@ -204,6 +332,11 @@ export function ConversationDetail({
       });
     return () => controller.abort();
   }, [conversation.id, conversation.updatedAt]);
+
+  const modeSaved = (next: InboxConversation) => {
+    setSaved({ base: latestPolled.current, next });
+    onChanged();
+  };
 
   const close = async () => {
     setClosing(true);
@@ -317,6 +450,13 @@ export function ConversationDetail({
           {text.reassign}
         </Button>
       </div>
+
+      <ReplyModeBlock
+        conversation={conversation}
+        globalMode={globalMode}
+        onSaved={modeSaved}
+        onChanged={onChanged}
+      />
 
       <section aria-label={text.messages} className="flex flex-col gap-2">
         {messagesError && !messages ? (

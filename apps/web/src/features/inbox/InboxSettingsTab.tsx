@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 
+import { Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -23,7 +24,7 @@ import {
   signOutSlack,
 } from './api';
 import { errorMessage, sourceStateTone, TONE_TEXT } from './model';
-import { Dot, SlackMark } from './parts';
+import { Dot, ModePicker, SlackMark } from './parts';
 import { formatAgo, formatClock, useInboxText } from './text';
 
 import type { SlackSignIn } from './useSlackSignIn';
@@ -33,6 +34,55 @@ import type { ReactNode } from 'react';
 const TEXT_SAVE_DELAY_MS = 600;
 /** `Select` needs a string value; the empty string stands for "default". */
 const DEFAULT_PROFILE = '';
+
+type AutoFull = NonNullable<InboxSettings['autoFull']>;
+type TimeWindow = AutoFull['windows'][number];
+
+/** Turning the timetable on starts with the lunch break, 12:00–13:30. */
+const DEFAULT_AUTO_FULL: AutoFull = {
+  windows: [{ start: 720, end: 810 }],
+  weekends: false,
+};
+const MAX_WINDOWS = 6;
+const DAY_MINUTES = 24 * 60;
+
+/** Minutes from midnight as `HH:MM`; the end of the day shows as 00:00. */
+function toClock(minutes: number): string {
+  const inDay = minutes % DAY_MINUTES;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${pad(Math.floor(inDay / 60))}:${pad(inDay % 60)}`;
+}
+
+/** An `<input type="time">` value as minutes from midnight. */
+function fromClock(value: string): number | null {
+  const match = /^(\d{2}):(\d{2})/.exec(value);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  return hours < 24 && minutes < 60 ? hours * 60 + minutes : null;
+}
+
+interface WindowDraft {
+  key: number;
+  start: string;
+  end: string;
+}
+
+type WindowCheck =
+  | { window: TimeWindow; problem: null }
+  | { window: null; problem: 'incomplete' | 'order' };
+
+/** 24:00 cannot be typed, so an end of 00:00 means the end of the day. */
+function checkWindow(draft: WindowDraft): WindowCheck {
+  const start = fromClock(draft.start);
+  const end = fromClock(draft.end);
+  if (start === null || end === null)
+    return { window: null, problem: 'incomplete' };
+  const until = end === 0 ? DAY_MINUTES : end;
+  return start < until
+    ? { window: { start, end: until }, problem: null }
+    : { window: null, problem: 'order' };
+}
 
 function Card({
   label,
@@ -87,6 +137,138 @@ function CheckRow({
       />
       {children}
     </label>
+  );
+}
+
+/**
+ * Time windows of the scheduled full mode. Edits stay local while a window is
+ * incomplete or ends before it starts; only a valid set of windows is saved.
+ */
+function ScheduleEditor({
+  autoFull,
+  onWindows,
+  onWeekends,
+}: {
+  autoFull: AutoFull;
+  onWindows: (windows: TimeWindow[], delayed: boolean) => void;
+  onWeekends: (weekends: boolean) => void;
+}) {
+  const text = useInboxText();
+  const nextKey = useRef(autoFull.windows.length);
+  const [drafts, setDrafts] = useState<WindowDraft[]>(() =>
+    autoFull.windows.map((window, key) => ({
+      key,
+      start: toClock(window.start),
+      end: toClock(window.end),
+    })),
+  );
+
+  const edit = (next: WindowDraft[], delayed: boolean) => {
+    setDrafts(next);
+    const windows = next.map((draft) => checkWindow(draft).window);
+    if (windows.every((window): window is TimeWindow => window !== null))
+      onWindows(windows, delayed);
+  };
+
+  const add = () => {
+    const last = drafts.at(-1);
+    const lastEnd = last ? checkWindow(last).window?.end : undefined;
+    const start = Math.min(lastEnd ?? DEFAULT_AUTO_FULL.windows[0].start, 1380);
+    nextKey.current += 1;
+    edit(
+      [
+        ...drafts,
+        {
+          key: nextKey.current,
+          start: toClock(start),
+          end: toClock(start + 60),
+        },
+      ],
+      false,
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <ul className="flex flex-col gap-2">
+        {drafts.map((draft, index) => {
+          const { problem } = checkWindow(draft);
+          const setTime = (field: 'start' | 'end', value: string) =>
+            edit(
+              drafts.map((item) =>
+                item.key === draft.key ? { ...item, [field]: value } : item,
+              ),
+              true,
+            );
+          return (
+            <li key={draft.key} className="flex flex-col gap-1">
+              <div className="text-fg-muted flex flex-wrap items-center gap-2 text-[13px]">
+                <Input
+                  type="time"
+                  aria-label={text.autoFullStart(index + 1)}
+                  aria-invalid={problem !== null}
+                  className={textInputClassName({
+                    size: 'field',
+                    className: 'w-28',
+                  })}
+                  value={draft.start}
+                  onChange={(event) => setTime('start', event.target.value)}
+                />
+                <span>{text.autoFullTo}</span>
+                <Input
+                  type="time"
+                  aria-label={text.autoFullEnd(index + 1)}
+                  aria-invalid={problem !== null}
+                  className={textInputClassName({
+                    size: 'field',
+                    className: 'w-28',
+                  })}
+                  value={draft.end}
+                  onChange={(event) => setTime('end', event.target.value)}
+                />
+                <Button
+                  variant="ghost"
+                  size="field"
+                  iconOnly
+                  aria-label={text.autoFullRemove(index + 1)}
+                  disabled={drafts.length <= 1}
+                  onClick={() =>
+                    edit(
+                      drafts.filter((item) => item.key !== draft.key),
+                      false,
+                    )
+                  }
+                >
+                  <X aria-hidden />
+                </Button>
+              </div>
+              {problem ? (
+                <p role="alert" className="text-danger-fg text-xs">
+                  {problem === 'order'
+                    ? text.autoFullOrder
+                    : text.autoFullIncomplete}
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {drafts.length < MAX_WINDOWS ? (
+        <Button
+          variant="ghost"
+          tone="info"
+          size="sm"
+          className="self-start"
+          onClick={add}
+        >
+          <Plus aria-hidden />
+          {text.autoFullAdd}
+        </Button>
+      ) : null}
+      <CheckRow checked={autoFull.weekends} onChange={onWeekends}>
+        {text.autoFullWeekends}
+      </CheckRow>
+    </div>
   );
 }
 
@@ -192,6 +374,11 @@ export function InboxSettingsTab({
   const updateNotify = (key: keyof InboxSettings['notify'], value: boolean) => {
     const current = latest.current;
     if (current) update({ notify: { ...current.notify, [key]: value } });
+  };
+
+  const updateAutoFull = (patch: Partial<AutoFull>, delayed = false) => {
+    const current = latest.current?.autoFull;
+    if (current) update({ autoFull: { ...current, ...patch } }, delayed);
   };
 
   const runSlack = async (action: 'sign-out' | 'catch-up') => {
@@ -388,6 +575,75 @@ export function InboxSettingsTab({
           </div>
         </Card>
 
+        <Card label={text.replies}>
+          <div className="border-edge-default flex flex-col gap-2 border-b px-5 py-4">
+            <CardTitle>{text.replies}</CardTitle>
+            <ModePicker
+              label={text.globalMode}
+              value={settings.mode}
+              semiLabel={text.modeSemiDefault}
+              onChange={(mode) => {
+                if (mode) update({ mode });
+              }}
+            />
+            <div className="text-fg-muted flex flex-col gap-0.5 text-[13px]">
+              <p>{text.modeSemiLine}</p>
+              <p>{text.modeFullLine}</p>
+            </div>
+            {settings.mode === 'full' ? (
+              <p
+                role="note"
+                className="bg-warning-bg border-warning-light text-warning-fg rounded-lg border px-3 py-2 text-[13px]"
+              >
+                {text.fullWarning}
+              </p>
+            ) : null}
+            <p className="text-fg-subtle text-xs">{text.modeOverrideNote}</p>
+          </div>
+
+          <div className="border-edge-default flex flex-col gap-2 border-b px-5 py-4">
+            <CheckRow
+              checked={settings.autoFull !== null}
+              onChange={(enabled) =>
+                update({ autoFull: enabled ? DEFAULT_AUTO_FULL : null })
+              }
+            >
+              <span className="font-bold">{text.autoFull}</span>
+            </CheckRow>
+            <p className="text-fg-muted text-[13px]">{text.autoFullLine}</p>
+            {settings.autoFull ? (
+              <ScheduleEditor
+                autoFull={settings.autoFull}
+                onWindows={(windows, delayed) =>
+                  updateAutoFull({ windows }, delayed)
+                }
+                onWeekends={(weekends) => updateAutoFull({ weekends })}
+              />
+            ) : null}
+          </div>
+
+          <div className="flex flex-col gap-2 px-5 py-4">
+            <CheckRow
+              checked={settings.signReplies}
+              onChange={(signReplies) => update({ signReplies })}
+            >
+              <span>
+                <span className="font-bold">{text.signReplies}</span>
+                <span className="text-fg-muted">
+                  {' '}
+                  · {text.signRepliesToggle}
+                </span>
+              </span>
+            </CheckRow>
+            <dl className="bg-hover text-fg-muted grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg px-3 py-2 text-xs">
+              <dt>{text.signApproved}</dt>
+              <dd className="text-fg-default">{text.signApprovedExample}</dd>
+              <dt>{text.signAuto}</dt>
+              <dd className="text-fg-default">{text.signAutoExample}</dd>
+            </dl>
+          </div>
+        </Card>
+
         <Card label={text.triageAndHandling} className="gap-3 px-5 py-4">
           <CardTitle>{text.triageAndHandling}</CardTitle>
           <div className="flex flex-col gap-1 text-[13px]">
@@ -490,6 +746,12 @@ export function InboxSettingsTab({
             onChange={(value) => updateNotify('connection', value)}
           >
             {text.notifyConnection}
+          </CheckRow>
+          <CheckRow
+            checked={settings.notify.autoSent}
+            onChange={(value) => updateNotify('autoSent', value)}
+          >
+            {text.notifyAutoSent}
           </CheckRow>
         </Card>
 

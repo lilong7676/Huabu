@@ -12,6 +12,7 @@ import {
   inboxAgentFileRequestSchema,
   inboxAgentReasonRequestSchema,
   inboxAgentRouteRequestSchema,
+  inboxModeRequestSchema,
   inboxReassignRequestSchema,
   inboxSendRequestSchema,
   inboxSettingsSchema,
@@ -20,6 +21,7 @@ import {
 import { skillText } from './prompts.js';
 import { InboxError, InboxService } from './service.js';
 import { getLogger } from '../../utils/logger.js';
+import { arrivedWithAgentCredential } from '../identity/request.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
@@ -46,8 +48,27 @@ function threadOf(request: FastifyRequest): string | undefined {
 
 type IdParams = { Params: { id: string } };
 
+/** Routes an Agent node may call; every other route is the user's page. */
+export function isAgentPath(path: string): boolean {
+  return path === '/skill' || path.startsWith('/agent/');
+}
+
 export default async function inboxRoutes(app: FastifyInstance) {
   const inbox = new InboxService();
+
+  // An agent's credential (the machine token included) never acts as the
+  // user: it cannot send, approve, switch to full mode or change settings.
+  app.addHook('preHandler', async (request, reply) => {
+    const route = request.routeOptions.url ?? request.url.split('?')[0]!;
+    if (
+      arrivedWithAgentCredential(request) &&
+      !isAgentPath(route.slice(app.prefix.length))
+    )
+      return reply.code(403).send({
+        code: 'agent_forbidden',
+        error: '这个操作只能由用户在 Inbox 页面里做',
+      });
+  });
 
   app.addHook('onReady', async () => {
     const start = async (attempt: number): Promise<void> => {
@@ -114,6 +135,26 @@ export default async function inboxRoutes(app: FastifyInstance) {
   app.post<IdParams>('/conversations/:id/close', async (request, reply) => {
     try {
       return await inbox.close(request.params.id);
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.put<IdParams>('/conversations/:id/mode', async (request, reply) => {
+    const body = inboxModeRequestSchema.safeParse(request.body);
+    if (!body.success) return invalid(reply, 'mode 只能是 semi、full 或 null');
+    try {
+      return inbox.setConversationMode(request.params.id, body.data.mode);
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
+  app.put<IdParams>('/conversations/:id/node-mode', async (request, reply) => {
+    const body = inboxModeRequestSchema.safeParse(request.body);
+    if (!body.success) return invalid(reply, 'mode 只能是 semi、full 或 null');
+    try {
+      return inbox.setNodeMode(request.params.id, body.data.mode);
     } catch (err) {
       return fail(reply, err);
     }
@@ -246,19 +287,25 @@ export default async function inboxRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post<{ Querystring: { conversation?: string } }>(
+  app.post<{ Querystring: { conversation?: string; hold?: string } }>(
     '/agent/draft',
     async (request, reply) => {
       const raw =
         typeof request.body === 'string'
-          ? { conversation: request.query.conversation, text: request.body }
+          ? {
+              conversation: request.query.conversation,
+              text: request.body,
+              ...(request.query.hold === '1' || request.query.hold === 'true'
+                ? { hold: true }
+                : {}),
+            }
           : request.body;
       const body = inboxAgentDraftRequestSchema.safeParse(raw);
       if (!body.success)
         return invalid(reply, '要有 conversation 和非空的正文');
       try {
         const c = inbox.authorize(body.data.conversation, threadOf(request));
-        return await inbox.draft(c, body.data.text);
+        return await inbox.draft(c, body.data.text, body.data.hold ?? false);
       } catch (err) {
         return fail(reply, err);
       }

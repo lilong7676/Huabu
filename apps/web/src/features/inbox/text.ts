@@ -12,6 +12,8 @@ import { useTranslation } from 'react-i18next';
 
 import type {
   InboxConversationStatus,
+  InboxMode,
+  InboxModeSource,
   InboxSourceState,
 } from '@huabu/shared/inbox';
 
@@ -185,6 +187,65 @@ const zh = {
   cautionSidekick:
     '如果还在用 Sidekick，请先退出它，否则同一条消息会被处理两次。',
   saveFailed: (message: string) => `设置没保存：${message}`,
+  // Reply mode
+  modeName: {
+    semi: '半托管',
+    full: '全托管',
+  } satisfies Record<InboxMode, string>,
+  fullAutoPill: '全托管',
+  bannerFull: '全托管中',
+  bannerFullUntil: (clock: string) => `全托管中，到 ${clock}`,
+  bannerFullHint: '回复会以你的名义直接发出，不经你过目。',
+  bannerFullSettings: '去设置',
+  replies: '回复方式',
+  modeThisConversation: '这个对话',
+  modeFollowNode: '跟随节点',
+  modeFollowGlobal: '跟随全局',
+  modeNodeAll: (title: string) => `节点「${title}」的所有对话`,
+  modeInForce: (mode: string, source: string) =>
+    `现在生效：${mode}（${source}）`,
+  modeSource: (source: InboxModeSource, until: string | null) => {
+    switch (source) {
+      case 'conversation':
+        return '来自这个对话的设置';
+      case 'node':
+        return '来自节点的设置';
+      case 'global':
+        return '来自全局设置';
+      case 'schedule':
+        return until ? `来自定时全托管，到 ${until}` : '来自定时全托管';
+    }
+  },
+  notBound: '这个对话还没交给节点',
+  draftBeforeFull:
+    '切到全托管之前提交的草稿仍要你批准：只有在全托管下开始的那一轮写出的草稿，才会自动发出。',
+  sentByFullAuto: '全托管自动发出',
+  globalMode: '全局回复方式',
+  modeSemiDefault: '半托管（默认）',
+  modeSemiLine: '半托管：每条回复都先放进待发，等你批准才发出。',
+  modeFullLine:
+    '全托管：节点提交的回复在它这一轮结束时自动发出，节点要求先给你看的除外。',
+  modeOverrideNote: '单个对话或节点可以在对话详情里另设。',
+  fullWarning:
+    '全托管下，回复会以你的名义直接发出，发之前你看不到。发出去的内容由你负责。',
+  autoFull: '定时全托管',
+  autoFullLine:
+    '工作日的这些时段自动切到全托管，时段过后回到半托管。只在全局是半托管时生效。',
+  autoFullTo: '到',
+  autoFullStart: (index: number) => `时段 ${index} 开始`,
+  autoFullEnd: (index: number) => `时段 ${index} 结束`,
+  autoFullAdd: '添加时段',
+  autoFullRemove: (index: number) => `删除时段 ${index}`,
+  autoFullWeekends: '周末也生效',
+  autoFullIncomplete: '请填完开始和结束时间，填完才会保存。',
+  autoFullOrder: '结束时间要晚于开始时间，改好才会保存。',
+  signReplies: '署名行',
+  signRepliesToggle: '在 Inbox 发出的回复上方加一行署名',
+  signApproved: '你批准后发出的：',
+  signAuto: '全托管自动发出的：',
+  signApprovedExample: '🗣 Drafted by Huabu · approved by me',
+  signAutoExample: '🗣 Auto-reply by Huabu · not yet reviewed by me',
+  notifyAutoSent: '全托管代我回复了，或定时切换了托管模式',
   // Entry points
   entryLabel: (count: number) =>
     count > 0 ? `Inbox，${count} 个对话需要我处理` : 'Inbox',
@@ -356,6 +417,69 @@ const en: InboxText = {
   cautionSidekick:
     'If Sidekick is still running, quit it first, or the same message is handled twice.',
   saveFailed: (message: string) => `Settings not saved: ${message}`,
+  modeName: {
+    semi: 'Approve first',
+    full: 'Full auto',
+  },
+  fullAutoPill: 'Full auto',
+  bannerFull: 'Full auto on',
+  bannerFullUntil: (clock: string) => `Full auto on until ${clock}`,
+  bannerFullHint: 'Replies go out under your name without your review.',
+  bannerFullSettings: 'Settings',
+  replies: 'Replies',
+  modeThisConversation: 'This conversation',
+  modeFollowNode: 'Follow node',
+  modeFollowGlobal: 'Follow global',
+  modeNodeAll: (title: string) => `All conversations of node “${title}”`,
+  modeInForce: (mode: string, source: string) =>
+    `In force: ${mode} (${source})`,
+  modeSource: (source: InboxModeSource, until: string | null) => {
+    switch (source) {
+      case 'conversation':
+        return 'set on this conversation';
+      case 'node':
+        return 'set on the node';
+      case 'global':
+        return 'from the global setting';
+      case 'schedule':
+        return until
+          ? `scheduled full auto, until ${until}`
+          : 'scheduled full auto';
+    }
+  },
+  notBound: 'This conversation is not assigned to a node yet',
+  draftBeforeFull:
+    'Drafts submitted before the switch still wait for your approval: a draft is sent on its own only if the turn that wrote it started in full auto.',
+  sentByFullAuto: 'Sent by full auto',
+  globalMode: 'Global reply mode',
+  modeSemiDefault: 'Approve first (default)',
+  modeSemiLine:
+    'Approve first: every reply waits as a draft until you approve it.',
+  modeFullLine:
+    'Full auto: a reply the node submits is sent when its turn ends, unless the node holds it for you.',
+  modeOverrideNote:
+    'A conversation or a node can override this in the conversation details.',
+  fullWarning:
+    'In full auto, replies go out under your name before you see them. You are responsible for what is sent.',
+  autoFull: 'Scheduled full auto',
+  autoFullLine:
+    'On weekdays, switch to full auto during these times and back afterwards. Only applies while the global mode is Approve first.',
+  autoFullTo: 'to',
+  autoFullStart: (index: number) => `Window ${index} start`,
+  autoFullEnd: (index: number) => `Window ${index} end`,
+  autoFullAdd: 'Add a time window',
+  autoFullRemove: (index: number) => `Remove window ${index}`,
+  autoFullWeekends: 'Weekends too',
+  autoFullIncomplete: 'Enter both times; it is saved once complete.',
+  autoFullOrder: 'The end must be after the start; it is saved once fixed.',
+  signReplies: 'Signature line',
+  signRepliesToggle: 'Add a signature line above replies the Inbox sends',
+  signApproved: 'Replies you approved:',
+  signAuto: 'Replies sent by full auto:',
+  signApprovedExample: '🗣 Drafted by Huabu · approved by me',
+  signAutoExample: '🗣 Auto-reply by Huabu · not yet reviewed by me',
+  notifyAutoSent:
+    'Full auto replied for me, or the timetable switched the mode',
   entryLabel: (count: number) =>
     count > 0 ? `Inbox, ${count} conversations need you` : 'Inbox',
 };

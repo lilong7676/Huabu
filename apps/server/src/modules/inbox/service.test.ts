@@ -1,0 +1,257 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT license.
+
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { IncomingMessage, SourceSink } from './slack/source.js';
+
+const h = vi.hoisted(() => ({
+  sink: null as SourceSink | null,
+  runTurn: vi.fn(),
+  notify: vi.fn(),
+  send: vi.fn(async () => '1700000100.000100'),
+  createDraft: vi.fn(async () => 'Dr01'),
+  deleteDraft: vi.fn(async () => undefined),
+  created: [] as string[],
+}));
+
+vi.mock('./desktop.js', () => ({
+  hasDesktopHost: () => true,
+  notifyDesktop: h.notify,
+  requestDesktopSlackLogin: vi.fn(),
+  slackCredentials: { read: async () => null, clear: async () => undefined },
+}));
+
+vi.mock('./slack/source.js', () => ({
+  SlackSource: class {
+    myUserId = 'UME';
+    constructor(_store: unknown, _creds: unknown, sink: SourceSink) {
+      h.sink = sink;
+    }
+    start = async () => undefined;
+    stop = () => undefined;
+    follow = () => undefined;
+    status = () => ({
+      state: 'realtime',
+      detail: null,
+      since: 0,
+      lastCatchUp: null,
+    });
+    link = (key: string) => `https://example.slack.com/archives/${key}`;
+    createDraft = h.createDraft;
+    deleteDraft = h.deleteDraft;
+    send = h.send;
+    readConversation = async () => ({ messages: [] });
+  },
+}));
+
+vi.mock('./huabu.js', () => ({
+  activeWorkspace: () => ({ workspaceId: 'ws1', name: 'Work' }),
+  inWorkspace: (_ws: string, fn: () => unknown) => fn(),
+  createInboxSpace: async () => 'canvas-inbox',
+  spaceExists: async () => true,
+  readNode: async (_canvasId: string, nodeId: string) =>
+    h.created.includes(nodeId)
+      ? { type: 'note', label: '', content: 'RULE-TEXT', data: {} }
+      : null,
+  createAgentNode: async ({ title }: { title: string }) => {
+    h.created.push(`node:${title}`);
+    return { nodeId: `node:${title}`, threadId: `thread:${title}` };
+  },
+  execute: async (
+    _canvasId: string,
+    commands: Array<{ nodes?: Array<{ nodeType: string }> }>,
+  ) => {
+    const id = `${commands[0]?.nodes?.[0]?.nodeType ?? 'x'}-1`;
+    h.created.push(id);
+    return [{ nodeId: id }];
+  },
+  freeSpotBelow: async () => ({ x: 0, y: 600 }),
+  listAllAgentNodes: async () => [
+    {
+      workspaceId: 'ws1',
+      canvasId: 'canvas-work',
+      spaceTitle: '工作',
+      nodeId: 'n-coupon',
+      threadId: 't-coupon',
+      title: '优惠券接口超时',
+      content: '排查 ABC-12 的超时 https://example.com/x',
+      lastActivityAt: Date.now(),
+      status: 'idle',
+    },
+  ],
+  runTurn: (...args: unknown[]) => h.runTurn(...args),
+}));
+
+const { InboxService } = await import('./service.js');
+
+function incoming(over: Partial<IncomingMessage> = {}): IncomingMessage {
+  return {
+    conversationKey: 'slack:C1:1700000000.000100',
+    itemId: `slack:C1:${over.ts ?? '1700000000.000100'}`,
+    channel: 'C1',
+    channelName: 'dev',
+    isDm: false,
+    threadTs: '1700000000.000100',
+    ts: '1700000000.000100',
+    userId: 'UMAYA',
+    userName: 'Maya',
+    text: '<@UME> 优惠券接口又超时了',
+    files: [],
+    kind: 'mention',
+    ...over,
+  };
+}
+
+describe('InboxService', () => {
+  let dir: string;
+  let inbox: InstanceType<typeof InboxService>;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    });
+    dir = mkdtempSync(join(tmpdir(), 'inbox-test-'));
+    process.env.HUABU_DATA_DIR = dir;
+    h.created.length = 0;
+    h.runTurn.mockReset();
+    h.notify.mockReset();
+    h.send.mockClear();
+    h.createDraft.mockClear();
+    h.deleteDraft.mockClear();
+    inbox = new InboxService();
+    await inbox.start();
+  });
+
+  afterEach(() => {
+    inbox.stop();
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('triages a new conversation, hands it to an existing node and sends the approved draft', async () => {
+    const id = 'slack:C1:1700000000.000100';
+    h.runTurn.mockImplementation(
+      async (_canvasId: string, threadId: string, text: string) => {
+        if (threadId === 'thread:Inbox 分诊') {
+          expect(text).toContain('优惠券接口又超时了');
+          expect(text).toContain('「优惠券接口超时」');
+          expect(text).toContain('ABC-12');
+          expect(text).toContain('RULE-TEXT');
+          inbox.authorize(id, threadId, true);
+          await inbox.route({
+            conversation: id,
+            to: {
+              workspaceId: 'ws1',
+              canvasId: 'canvas-work',
+              nodeId: 'n-coupon',
+            },
+            reason: '同一个超时问题',
+          });
+          return { ok: true, error: null };
+        }
+        expect(threadId).toBe('t-coupon');
+        expect(text).toContain('交给你处理');
+        await inbox.draft(inbox.authorize(id, threadId), '已经在查了，稍等');
+        return { ok: true, error: null };
+      },
+    );
+
+    h.sink!.onMessage(incoming());
+    expect(inbox.list()[0]?.status).toBe('triaging');
+    await vi.advanceTimersByTimeAsync(1100); // merge window → triage
+    await vi.advanceTimersByTimeAsync(1100); // bound → deliver
+
+    const c = inbox.list()[0]!;
+    expect(c.binding?.nodeTitle).toBe('优惠券接口超时');
+    expect(c.binding?.reason).toBe('同一个超时问题');
+    expect(c.status).toBe('awaiting_approval');
+    expect(c.outgoing?.text).toBe('已经在查了，稍等');
+    expect(c.outgoing?.draftInSource).toBe(true);
+    expect(inbox.needsMe()).toBe(1);
+    expect(h.notify).toHaveBeenCalledWith(
+      expect.stringContaining('等你批准'),
+      '已经在查了，稍等',
+    );
+
+    const sent = await inbox.send(id, '已经在查了，稍等一下');
+    expect(h.send).toHaveBeenCalledWith(id, '已经在查了，稍等一下');
+    expect(h.deleteDraft).toHaveBeenCalledWith('Dr01');
+    expect(sent.status).toBe('following');
+    expect(sent.outgoing).toBeNull();
+    // My own message comes back over the socket: not a second copy.
+    h.sink!.onMine(id, '1700000100.000100', '已经在查了，稍等一下');
+    expect(inbox.detail(id).messages.filter((m) => m.mine)).toHaveLength(1);
+  });
+
+  it('creates a node when triage says so and marks a turn without a decision as a question', async () => {
+    const id = 'slack:C1:1700000000.000100';
+    h.runTurn.mockImplementation(
+      async (_canvasId: string, threadId: string) => {
+        if (threadId === 'thread:Inbox 分诊') {
+          await inbox.route({
+            conversation: id,
+            newTitle: 'Slack：Maya 新问题',
+            reason: '没有相关节点',
+          });
+        }
+        return { ok: true, error: null };
+      },
+    );
+    h.sink!.onMessage(incoming());
+    await vi.advanceTimersByTimeAsync(1100);
+    await vi.advanceTimersByTimeAsync(1100);
+    const c = inbox.list()[0]!;
+    expect(c.binding?.created).toBe(true);
+    expect(c.binding?.nodeTitle).toBe('Slack：Maya 新问题');
+    expect(c.status).toBe('awaiting_answer');
+  });
+
+  it('marks the conversation as an error when triage gives no decision', async () => {
+    h.runTurn.mockResolvedValue({ ok: true, error: null });
+    h.sink!.onMessage(incoming());
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(inbox.list()[0]?.status).toBe('error');
+  });
+
+  it('merges a burst into one turn and only lets the bound node act', async () => {
+    const id = 'slack:C1:1700000000.000100';
+    h.runTurn.mockImplementation(async (_c: string, threadId: string) => {
+      if (threadId === 'thread:Inbox 分诊')
+        await inbox.route({ conversation: id, newTitle: 'n', reason: 'r' });
+      return { ok: true, error: null };
+    });
+    h.sink!.onMessage(incoming());
+    h.sink!.onMessage(incoming({ ts: '1700000001.000100', text: '还有一个' }));
+    h.sink!.onMessage(incoming({ ts: '1700000001.000100', text: '还有一个' })); // duplicate
+    await vi.advanceTimersByTimeAsync(1100);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(h.runTurn).toHaveBeenCalledTimes(2); // one triage turn, one node turn
+    expect(inbox.detail(id).messages).toHaveLength(2);
+    expect(() => inbox.authorize(id, 'thread:other')).toThrow(/没有交给你/);
+    expect(() => inbox.authorize(id, 'thread:n', true)).toThrow(/分诊/);
+  });
+
+  it('drops the pending draft when I answer in Slack myself', async () => {
+    const id = 'slack:C1:1700000000.000100';
+    h.runTurn.mockImplementation(async (_c: string, threadId: string) => {
+      if (threadId === 'thread:Inbox 分诊')
+        await inbox.route({ conversation: id, newTitle: 'n', reason: 'r' });
+      else await inbox.draft(inbox.authorize(id, threadId), '草稿');
+      return { ok: true, error: null };
+    });
+    h.sink!.onMessage(incoming());
+    await vi.advanceTimersByTimeAsync(1100);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(inbox.list()[0]?.status).toBe('awaiting_approval');
+    h.sink!.onMine(id, '1700000050.000100', '我自己回了');
+    const c = inbox.list()[0]!;
+    expect(c.status).toBe('following');
+    expect(c.outgoing).toBeNull();
+    expect(h.deleteDraft).toHaveBeenCalledWith('Dr01');
+  });
+});

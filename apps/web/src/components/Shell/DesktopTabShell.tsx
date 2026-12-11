@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next';
 
 import { DESKTOP_BRIDGE_PROTOCOL } from '@huabu/shared/desktop-tabs';
 
+import { InboxShellButton } from '@/features/inbox/InboxShellButton';
 import { getElectronBridge } from '@/hooks/useElectron';
 
 import { UpdateButton } from './UpdateButton';
@@ -405,6 +406,7 @@ export default function DesktopTabShell() {
             <Plus className="relative" />
           </Button>
         </div>
+        <InboxShellButton run={run} disabled={snapshot?.busy} />
         {error ? (
           <span
             role="alert"

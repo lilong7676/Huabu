@@ -65,6 +65,7 @@ import {
 } from './desktop-tabs.js';
 import { serveDeviceCredential } from './device-credential-port.js';
 import { manageDownloads, type DownloadHost } from './downloads.js';
+import { attachInboxServerBridge } from './inbox/server-bridge.js';
 import { LocalAgentManager, type LocalAgentCredential } from './local-agent.js';
 import { applyApplicationMenu, registerMenuIpc } from './mac-menu.js';
 import { registerPagePreviewIpc } from './page-previews.js';
@@ -927,6 +928,19 @@ async function startServer(port: number): Promise<void> {
     stdio: 'pipe',
   });
   const child = serverProcess;
+  attachInboxServerBridge(child, {
+    getMainWindow: () => mainWindow,
+    openInbox: () => {
+      if (mainWindow?.isMinimized()) mainWindow.restore();
+      mainWindow?.show();
+      mainWindow?.focus();
+      void desktopTabs?.open({
+        canvasId: null,
+        homePath: '/spaces',
+        state: { openInbox: true },
+      });
+    },
+  });
 
   child.on('message', (message: unknown) => {
     if (!secureSecretStore || !message || typeof message !== 'object') return;

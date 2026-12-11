@@ -52,6 +52,7 @@ import {
 } from './modules/identity/agent-credentials.js';
 import { createIdentity, registerIdentity } from './modules/identity/index.js';
 import peopleRoutes from './modules/identity/people.route.js';
+import inboxRoutes from './modules/inbox/index.js';
 import integrationsRoutes from './modules/integrations/integrations.route.js';
 import interactiveViewRoutes from './modules/interactive-view/interactive-view.route.js';
 import {
@@ -196,6 +197,7 @@ app.register(artifactRoute, { prefix: '/api/canvas' });
 
 app.register(llmRoutes, { prefix: '/api/llm' });
 app.register(integrationsRoutes, { prefix: '/api/integrations' });
+app.register(inboxRoutes, { prefix: '/api/inbox' });
 app.register(serviceRoutes, { prefix: '/api/services' });
 app.register(deploymentRoutes, {
   prefix: '/api/deployment',

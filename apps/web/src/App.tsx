@@ -296,6 +296,13 @@ export default function App() {
                 { path: '/', element: <WorkspaceLanding /> },
                 { path: '/spaces', element: <CanvasListPage /> },
                 {
+                  path: '/inbox',
+                  lazy: async () => ({
+                    Component: (await import('./features/inbox/InboxPage'))
+                      .default,
+                  }),
+                },
+                {
                   // Shared layout route so switching `/canvas/:canvasId` ⇄
                   // `/studio/:canvasId` keeps the same `CanvasPage` mounted
                   // without re-fetching Space state or dropping active sessions.

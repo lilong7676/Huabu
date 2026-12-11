@@ -37,6 +37,7 @@ import { SpaceOrganizationPopover } from '../components/Space/SpaceOrganizationP
 import { useSpaceParentMove } from '../components/Space/useSpaceParentMove';
 import { WorkspaceSwitcherButton } from '../components/Workspace/WorkspaceSwitcherPopover';
 import { APP_NAME } from '../config/app';
+import { InboxEntryButton } from '../features/inbox/InboxEntryButton';
 import { useCanvasActions } from '../hooks/useCanvasActions';
 import {
   getElectronBridge,
@@ -471,6 +472,7 @@ export default function CanvasListPage() {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <InboxEntryButton />
               <div className="relative w-full sm:w-64">
                 <Search
                   aria-hidden

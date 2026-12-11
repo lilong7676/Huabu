@@ -49,6 +49,10 @@
     "./web-page-probe": {
       "types": "./src/utils/web-page-probe.ts",
       "import": "./src/utils/web-page-probe.ts"
+    },
+    "./inbox": {
+      "types": "./src/types/api/inbox.ts",
+      "import": "./src/types/api/inbox.ts"
     }
   },
   "files": [

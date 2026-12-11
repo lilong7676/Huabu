@@ -123,6 +123,10 @@ export class InboxService {
     this.refreshFollow();
     this.sweepTimer = setInterval(() => this.sweep(), SWEEP_MS);
     await this.source.start();
+    if (this.store.meta.inboxSpace)
+      void this.ensureSetup().catch((err) =>
+        log.warn({ err: String(err) }, '[inbox] Inbox Space check failed'),
+      );
     if (this.triageQueue.length) void this.pumpTriage();
   }
 

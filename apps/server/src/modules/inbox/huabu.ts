@@ -206,7 +206,8 @@ export async function execute(
     commands,
     originator: { source: 'system' },
   });
-  const failed = result.results.find((r) => !r.applied);
+  // A command that finds nothing to change is not a failure.
+  const failed = result.results.find((r) => !r.applied && r.reason !== 'no-op');
   if (failed)
     throw new Error(`Canvas command rejected: ${failed.reason ?? 'unknown'}`);
   return result.results.flatMap((r) =>
@@ -214,15 +215,27 @@ export async function execute(
   );
 }
 
-/** Ids of the nodes in a Space, with the Frame each sits in. */
-export async function nodeParents(
-  canvasId: string,
-): Promise<Map<string, string | null>> {
+export interface SpaceGraph {
+  /** Every node of the Space, with the Frame it sits in. */
+  parents: Map<string, string | null>;
+  edges: Array<{ source: string; target: string }>;
+}
+
+export async function spaceGraph(canvasId: string): Promise<SpaceGraph> {
   const canvas = await space(canvasId).read();
-  const out = new Map<string, string | null>();
+  const parents = new Map<string, string | null>();
   for (const n of (canvas?.state.nodes ?? []) as CanvasNode[])
-    out.set(n.id, n.parentId ?? null);
-  return out;
+    parents.set(n.id, n.parentId ?? null);
+  const edges = ((canvas?.state.edges ?? []) as CanvasEdgeLike[]).map((e) => ({
+    source: e.source,
+    target: e.target,
+  }));
+  return { parents, edges };
+}
+
+interface CanvasEdgeLike {
+  source: string;
+  target: string;
 }
 
 /**

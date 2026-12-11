@@ -24,7 +24,7 @@ import {
   execute,
   inWorkspace,
   listAllAgentNodes,
-  nodeParents,
+  spaceGraph,
   readNode,
   runTurn,
   spaceExists,
@@ -46,7 +46,7 @@ import {
 } from './store.js';
 import { getLogger } from '../../utils/logger.js';
 
-import type { CanvasNodeId } from '@huabu/shared';
+import type { CanvasCommand, CanvasNodeId, Point } from '@huabu/shared';
 import type {
   InboxCandidate,
   InboxConversation,
@@ -70,15 +70,30 @@ const SWEEP_MS = 10 * 60_000;
 const INBOX_SPACE_TITLE = 'Inbox · Slack';
 const TRIAGE_TITLE = 'Inbox 分诊';
 const ARRANGE_MS = 500;
-/** Status Frames of the Inbox Space, in a row under the triage node. */
-const FRAMES: Record<InboxFrame, { title: string; x: number }> = {
-  needs: { title: '待你处理', x: 0 },
-  active: { title: '进行中', x: 520 },
-  done: { title: '已结束', x: 1040 },
+/**
+ * The Inbox Space: triage node and rules Note on the left, and to their right
+ * one column Frame stacking the status Frames, so every edge from the triage
+ * node runs right into a node with nothing in between.
+ */
+const LAYOUT = {
+  triage: { x: 0, y: 0 },
+  rules: { x: 0, y: 200 },
+  stack: { x: 600, y: 0 },
 };
-const FRAME_Y = 360;
+const STACK_TITLE = '对话';
+const FRAMES: Record<InboxFrame, { title: string; order: number }> = {
+  needs: { title: '待你处理', order: 0 },
+  active: { title: '进行中', order: 1 },
+  done: { title: '已结束', order: 2 },
+};
+const FRAME_KEYS = Object.keys(FRAMES) as InboxFrame[];
 /** Far above any child: a node moved in this high lands first in its column. */
 const TOP_OF_FRAME = -100_000;
+/** Where a status Frame goes in the stack so the three keep their order. */
+const stackSlot = (key: InboxFrame) => ({
+  x: 0,
+  y: TOP_OF_FRAME * (FRAME_KEYS.length - FRAMES[key].order),
+});
 const DEFAULT_RULES = [
   '# 分诊规则',
   '',
@@ -671,6 +686,7 @@ export class InboxService {
         triageNode: null,
         triageThreadId: null,
         rulesNode: null,
+        stackFrame: null,
         frames: { needs: null, active: null, done: null },
         placed: {},
       });
@@ -684,7 +700,7 @@ export class InboxService {
       ) {
         const node = await createAgentNode({
           canvasId,
-          position: { x: 0, y: 0 },
+          position: LAYOUT.triage,
           profileId: this.store.settings.profileId,
           title: TRIAGE_TITLE,
         });
@@ -703,7 +719,7 @@ export class InboxService {
             nodes: [
               {
                 nodeType: 'note',
-                position: { x: 520, y: 0 },
+                position: LAYOUT.rules,
                 size: { width: 420, height: 260 },
                 data: { content: DEFAULT_RULES },
               },
@@ -715,18 +731,41 @@ export class InboxService {
             rulesNode: { workspaceId, canvasId, nodeId: note.nodeId },
           });
       }
-      for (const key of Object.keys(FRAMES) as InboxFrame[])
-        await this.ensureFrame(workspaceId, canvasId, key);
+      const stack = await this.ensureFrame(
+        canvasId,
+        this.store.meta.stackFrame,
+        STACK_TITLE,
+        { position: LAYOUT.stack },
+      );
+      if (!stack) return;
+      this.store.updateMeta({
+        stackFrame: { workspaceId, canvasId, nodeId: stack },
+      });
+      for (const key of FRAME_KEYS) {
+        const id = await this.ensureFrame(
+          canvasId,
+          this.store.meta.frames[key],
+          FRAMES[key].title,
+          { position: stackSlot(key), parentId: stack },
+        );
+        if (id)
+          this.store.updateMeta({
+            frames: {
+              ...this.store.meta.frames,
+              [key]: { workspaceId, canvasId, nodeId: id },
+            },
+          });
+      }
     });
   }
 
+  /** A column Frame of the Inbox Space: the one `ref` names, or a new one. */
   private async ensureFrame(
-    workspaceId: string,
     canvasId: string,
-    key: InboxFrame,
-  ): Promise<void> {
-    const { title, x } = FRAMES[key];
-    const ref = this.store.meta.frames[key];
+    ref: InboxNodeRef | null,
+    title: string,
+    place: { position: { x: number; y: number }; parentId?: string },
+  ): Promise<string | null> {
     const frame = ref ? await readNode(canvasId, ref.nodeId) : null;
     if (!frame) {
       const [created] = await execute(canvasId, [
@@ -735,7 +774,10 @@ export class InboxService {
           nodes: [
             {
               nodeType: 'frame',
-              position: { x, y: FRAME_Y },
+              position: place.position,
+              ...(place.parentId
+                ? { parentId: place.parentId as CanvasNodeId }
+                : {}),
               size: { width: 440, height: 200 },
               data: {
                 label: title,
@@ -748,18 +790,9 @@ export class InboxService {
           ],
         },
       ]);
-      if (created)
-        this.store.updateMeta({
-          frames: {
-            ...this.store.meta.frames,
-            [key]: { workspaceId, canvasId, nodeId: created.nodeId },
-          },
-        });
-    } else if (
-      ref &&
-      (frame.data.labelSource ?? 'auto') === 'auto' &&
-      frame.label !== title
-    ) {
+      return created?.nodeId ?? null;
+    }
+    if ((frame.data.labelSource ?? 'auto') === 'auto' && frame.label !== title)
       // Huabu titles unnamed frames from their contents; keep this one
       // named unless the user renamed it. Cosmetic: a name taken by another
       // node must not stop triage from creating nodes.
@@ -768,15 +801,74 @@ export class InboxService {
           type: 'MERGE_NODE_DATA',
           patches: [
             {
-              nodeId: ref.nodeId as CanvasNodeId,
+              nodeId: ref!.nodeId as CanvasNodeId,
               patch: { label: title, labelSource: 'user' },
             },
           ],
         },
       ]).catch((err) =>
-        log.warn({ err: String(err), key }, '[inbox] could not name a Frame'),
+        log.warn({ err: String(err), title }, '[inbox] could not name a Frame'),
       );
-    }
+    return ref!.nodeId;
+  }
+
+  /**
+   * Put the Inbox Space back in order: the triage node, rules Note and Frames
+   * in their places, every node the Inbox created in its Frame (also those
+   * moved by hand) and an edge from the triage node to each unfinished one.
+   */
+  async tidy(): Promise<void> {
+    await this.ensureSetup();
+    const meta = this.store.meta;
+    const space = meta.inboxSpace!;
+    const stack = meta.stackFrame?.nodeId;
+    await inWorkspace(space.workspaceId, async () => {
+      const { parents } = await spaceGraph(space.canvasId);
+      const here = (id: string | undefined): id is string =>
+        !!id && parents.has(id);
+      const commands: CanvasCommand[] = [];
+      const loose = [meta.triageNode?.nodeId, meta.rulesNode?.nodeId, stack]
+        .filter(here)
+        .filter((id) => parents.get(id));
+      if (loose.length)
+        commands.push({
+          type: 'SET_NODE_PARENT',
+          nodeIds: loose as CanvasNodeId[],
+          parentId: null,
+        });
+      const at = (id: string | undefined, position: Point) =>
+        here(id) ? [{ nodeId: id as CanvasNodeId, position }] : [];
+      commands.push({
+        type: 'SET_NODE_GEOMETRY',
+        items: [
+          ...at(meta.triageNode?.nodeId, LAYOUT.triage),
+          ...at(meta.rulesNode?.nodeId, LAYOUT.rules),
+          ...at(stack, LAYOUT.stack),
+        ],
+      });
+      if (here(stack)) {
+        const frames = FRAME_KEYS.map((k) => ({
+          key: k,
+          id: meta.frames[k]?.nodeId,
+        })).filter((f): f is { key: InboxFrame; id: string } => here(f.id));
+        const outside = frames.filter((f) => parents.get(f.id) !== stack);
+        if (outside.length)
+          commands.push({
+            type: 'SET_NODE_PARENT',
+            nodeIds: outside.map((f) => f.id as CanvasNodeId),
+            parentId: stack as CanvasNodeId,
+          });
+        commands.push({
+          type: 'SET_NODE_GEOMETRY',
+          items: frames.map((f) => ({
+            nodeId: f.id as CanvasNodeId,
+            position: stackSlot(f.key),
+          })),
+        });
+      }
+      await execute(space.canvasId, commands);
+    });
+    await this.arrange(true);
   }
 
   private scheduleArrange(): void {
@@ -788,21 +880,23 @@ export class InboxService {
   }
 
   /**
-   * Put each node the Inbox created in the Frame its conversations call for:
-   * needs you, being handled, or ended. A node is moved only when that Frame
-   * changes, so one the user moved by hand stays until its status does.
+   * Put each node the Inbox created in the Frame its conversations call for
+   * (needs you, being handled, or ended), with an edge from the triage node
+   * while it is unfinished. A node is moved only when that Frame changes, so
+   * one the user moved by hand stays until its status does; `all` puts every
+   * node back.
    */
-  arrange(): Promise<void> {
+  arrange(all = false): Promise<void> {
     this.arranging = this.arranging
-      .then(() => this.doArrange())
+      .then(() => this.doArrange(all))
       .catch((err) =>
         log.warn({ err: String(err) }, '[inbox] could not arrange the Space'),
       );
     return this.arranging;
   }
 
-  private async doArrange(): Promise<void> {
-    const { inboxSpace: space, frames } = this.store.meta;
+  private async doArrange(all: boolean): Promise<void> {
+    const { inboxSpace: space, frames, triageNode } = this.store.meta;
     if (!space) return;
     const statuses = new Map<string, InboxConversationStatus[]>();
     for (const c of this.store.conversations()) {
@@ -811,37 +905,67 @@ export class InboxService {
       statuses.set(b.nodeId, [...(statuses.get(b.nodeId) ?? []), c.status]);
     }
     const placed = { ...this.store.meta.placed };
-    const moves = new Map<InboxFrame, string[]>();
-    for (const [nodeId, list] of statuses) {
-      const key = frameFor(list);
-      if (placed[nodeId] !== key && frames[key])
-        moves.set(key, [...(moves.get(key) ?? []), nodeId]);
-    }
-    if (!moves.size) return;
+    const due = [...statuses]
+      .map(([nodeId, list]) => ({ nodeId, key: frameFor(list) }))
+      .filter(({ nodeId, key }) => all || placed[nodeId] !== key);
+    if (!due.length) return;
     await inWorkspace(space.workspaceId, async () => {
-      const parents = await nodeParents(space.canvasId);
-      for (const [key, ids] of moves) {
-        const frameId = frames[key]!.nodeId;
-        if (!parents.has(frameId)) continue;
-        const live = ids.filter((id) => parents.has(id));
-        const moving = live.filter((id) => parents.get(id) !== frameId);
-        if (moving.length)
-          await execute(space.canvasId, [
-            {
-              type: 'SET_NODE_PARENT',
-              nodeIds: moving as CanvasNodeId[],
-              parentId: frameId as CanvasNodeId,
-            },
-            {
-              type: 'SET_NODE_GEOMETRY',
-              items: moving.map((id) => ({
-                nodeId: id as CanvasNodeId,
-                position: { x: 0, y: TOP_OF_FRAME },
-              })),
-            },
-          ]);
-        for (const id of ids) placed[id] = key;
+      const { parents, edges } = await spaceGraph(space.canvasId);
+      const triage =
+        triageNode?.canvasId === space.canvasId &&
+        parents.has(triageNode.nodeId)
+          ? triageNode.nodeId
+          : null;
+      const linked = new Set(
+        edges.filter((e) => e.source === triage).map((e) => e.target),
+      );
+      const into = new Map<string, string[]>();
+      const connect: string[] = [];
+      const disconnect: string[] = [];
+      for (const { nodeId, key } of due) {
+        const frameId = frames[key]?.nodeId;
+        if (!frameId || !parents.has(frameId)) continue;
+        placed[nodeId] = key;
+        if (!parents.has(nodeId)) continue;
+        if (parents.get(nodeId) !== frameId)
+          into.set(frameId, [...(into.get(frameId) ?? []), nodeId]);
+        if (!triage) continue;
+        if (key !== 'done' && !linked.has(nodeId)) connect.push(nodeId);
+        if (key === 'done' && linked.has(nodeId)) disconnect.push(nodeId);
       }
+      const commands: CanvasCommand[] = [];
+      for (const [frameId, ids] of into)
+        commands.push(
+          {
+            type: 'SET_NODE_PARENT',
+            nodeIds: ids as CanvasNodeId[],
+            parentId: frameId as CanvasNodeId,
+          },
+          {
+            type: 'SET_NODE_GEOMETRY',
+            items: ids.map((id) => ({
+              nodeId: id as CanvasNodeId,
+              position: { x: 0, y: TOP_OF_FRAME },
+            })),
+          },
+        );
+      if (connect.length)
+        commands.push({
+          type: 'CONNECT_NODES',
+          edges: connect.map((id) => ({
+            source: triage as CanvasNodeId,
+            target: id as CanvasNodeId,
+          })),
+        });
+      if (disconnect.length)
+        commands.push({
+          type: 'DISCONNECT_EDGES',
+          edges: disconnect.map((id) => ({
+            source: triage as CanvasNodeId,
+            target: id as CanvasNodeId,
+          })),
+        });
+      if (commands.length) await execute(space.canvasId, commands);
     });
     this.store.updateMeta({ placed });
   }
@@ -1010,7 +1134,7 @@ export class InboxService {
       const node = await inWorkspace(space.workspaceId, () =>
         createAgentNode({
           canvasId: space.canvasId,
-          position: { x: FRAMES.active.x, y: FRAME_Y },
+          position: LAYOUT.stack,
           profileId: this.store.settings.profileId,
           title,
           ...(triage?.canvasId === space.canvasId

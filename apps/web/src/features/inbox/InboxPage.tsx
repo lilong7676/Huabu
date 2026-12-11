@@ -7,7 +7,7 @@
  * See docs/proposals/inbox.md §8.
  */
 
-import { AlertTriangle, ArrowLeft, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, LayoutGrid, Zap } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -19,6 +19,7 @@ import { Spinner } from '@/components/Common/Spinner';
 import { TabGroup } from '@/components/Common/TabGroup';
 import { Tooltip } from '@/components/Common/Tooltip';
 
+import { tidyInboxSpace } from './api';
 import { ConversationDetail } from './ConversationDetail';
 import { ConversationList } from './ConversationList';
 import { InboxSettingsTab } from './InboxSettingsTab';
@@ -154,6 +155,20 @@ export default function InboxPage() {
 
   const lastCatchUp = status?.slack.lastCatchUp ?? null;
 
+  const [tidying, setTidying] = useState(false);
+  const [tidyError, setTidyError] = useState<string | null>(null);
+  const tidy = useCallback(async () => {
+    setTidying(true);
+    setTidyError(null);
+    try {
+      await tidyInboxSpace();
+    } catch (err) {
+      setTidyError(errorMessage(err));
+    } finally {
+      setTidying(false);
+    }
+  }, []);
+
   return (
     <div className="bg-surface flex h-full min-h-0">
       <main className="min-w-0 flex-1 overflow-y-auto">
@@ -195,6 +210,22 @@ export default function InboxPage() {
               </Tooltip>
             ) : null}
             <div className="flex-1" />
+            {tidyError ? (
+              <span role="alert" className="text-danger-fg text-[13px]">
+                {text.tidyFailed(tidyError)}
+              </span>
+            ) : null}
+            <Tooltip content={text.tidyHint}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={tidying}
+                onClick={() => void tidy()}
+              >
+                {tidying ? <Spinner /> : <LayoutGrid aria-hidden />}
+                {text.tidy}
+              </Button>
+            </Tooltip>
             {tab === 'conversations' ? (
               <TabGroup
                 size="sm"

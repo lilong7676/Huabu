@@ -291,7 +291,7 @@ Huabu 目前没有运行时插件机制：Service Package 不执行服务端代�
 1. Inbox 入口：Home 级的独立页面，跨 Space 汇总。
 2. 先只建一个「Inbox · Slack」Space。
 3. 对方 3 天没有新消息就停止跟进。
-4. Inbox Space 按状态分「待你处理」「进行中」「已结束」三个 Frame，Inbox 建的节点随对话状态移动，并连在分诊节点下；交给其他 Space 的节点不动（2026-12-11 改）。
+4. Inbox Space 左边是分诊节点和分诊规则，右边一列竖排「待你处理」「进行中」「已结束」三个 Frame；Inbox 建的节点随对话状态移动，没结束时连在分诊节点下；Inbox 页有「整理画布」一键复位；交给其他 Space 的节点不动（2026-12-11 改）。
 5. 草稿同步进 Slack 输入框放在 MVP。
 6. 分诊用 Inbox Space 里一个可见的 Agent 节点，不在后台调模型。
 7. 分诊候选覆盖所有 Space。

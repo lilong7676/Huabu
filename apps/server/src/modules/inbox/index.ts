@@ -194,6 +194,15 @@ export default async function inboxRoutes(app: FastifyInstance) {
     return reply.code(204).send();
   });
 
+  app.post('/tidy', async (_request, reply) => {
+    try {
+      await inbox.tidy();
+      return reply.code(204).send();
+    } catch (err) {
+      return fail(reply, err);
+    }
+  });
+
   app.post('/slack/catch-up', async (_request, reply) => {
     await inbox.source.catchUp();
     return reply.code(204).send();

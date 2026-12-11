@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
   createArgs: [] as Array<Record<string, unknown>>,
   parents: new Map<string, string | null>(),
   frames: new Map<string, Record<string, unknown>>(),
+  edges: new Set<string>(),
+  geometry: [] as Array<{ nodeId: string; position: { x: number; y: number } }>,
   failRename: false,
 }));
 
@@ -67,18 +69,26 @@ vi.mock('./huabu.js', () => ({
     h.created.includes(nodeId)
       ? { type: 'note', label: '', content: 'RULE-TEXT', data: {} }
       : null,
-  createAgentNode: async (args: { title: string }) => {
+  createAgentNode: async (args: { title: string; parentNodeId?: string }) => {
     h.createArgs.push(args);
     h.created.push(`node:${args.title}`);
+    if (args.parentNodeId)
+      h.edges.add(`${args.parentNodeId}>node:${args.title}`);
     return { nodeId: `node:${args.title}`, threadId: `thread:${args.title}` };
   },
   execute: async (
     _canvasId: string,
     commands: Array<{
       type: string;
-      nodes?: Array<{ nodeType: string; data?: Record<string, unknown> }>;
+      nodes?: Array<{
+        nodeType: string;
+        parentId?: string;
+        data?: Record<string, unknown>;
+      }>;
       nodeIds?: string[];
-      parentId?: string;
+      parentId?: string | null;
+      edges?: Array<{ source: string; target: string }>;
+      items?: Array<{ nodeId: string; position: { x: number; y: number } }>;
     }>,
   ) => {
     const out: Array<{ nodeId: string }> = [];
@@ -87,17 +97,29 @@ vi.mock('./huabu.js', () => ({
     for (const cmd of commands) {
       if (cmd.type === 'SET_NODE_PARENT')
         for (const id of cmd.nodeIds ?? []) h.parents.set(id, cmd.parentId!);
+      if (cmd.type === 'SET_NODE_GEOMETRY')
+        h.geometry.push(...(cmd.items ?? []));
+      for (const e of cmd.edges ?? [])
+        h.edges[cmd.type === 'CONNECT_NODES' ? 'add' : 'delete'](
+          `${e.source}>${e.target}`,
+        );
       for (const n of cmd.nodes ?? []) {
         const id = `${n.nodeType}-${h.created.length + 1}`;
         h.created.push(id);
+        if (n.parentId) h.parents.set(id, n.parentId);
         if (n.nodeType === 'frame') h.frames.set(id, n.data ?? {});
         out.push({ nodeId: id });
       }
     }
     return out;
   },
-  nodeParents: async () =>
-    new Map(h.created.map((id) => [id, h.parents.get(id) ?? null])),
+  spaceGraph: async () => ({
+    parents: new Map(h.created.map((id) => [id, h.parents.get(id) ?? null])),
+    edges: [...h.edges].map((e) => {
+      const [source, target] = e.split('>');
+      return { source, target };
+    }),
+  }),
   listAllAgentNodes: async () => [
     {
       workspaceId: 'ws1',
@@ -148,6 +170,8 @@ describe('InboxService', () => {
     h.createArgs.length = 0;
     h.parents.clear();
     h.frames.clear();
+    h.edges.clear();
+    h.geometry.length = 0;
     h.failRename = false;
     h.runTurn.mockReset();
     h.notify.mockReset();
@@ -288,10 +312,19 @@ describe('InboxService', () => {
     await vi.advanceTimersByTimeAsync(1100);
     expect(routed).toBe(true);
     expect([...h.frames.values()]).toEqual(
-      ['待你处理', '进行中', '已结束'].map((label) =>
+      ['对话', '待你处理', '进行中', '已结束'].map((label) =>
         expect.objectContaining({ label, layoutMode: 'column' }),
       ),
     );
+    // The status Frames are stacked in the one column Frame.
+    const [stack, ...status] = [...h.frames.keys()];
+    expect(status.map((id) => h.parents.get(id))).toEqual([
+      stack,
+      stack,
+      stack,
+    ]);
+    const linked = () => h.edges.has(`node:Inbox 分诊>${node}`);
+    expect(linked()).toBe(true);
     expect(inbox.list()[0]?.status).toBe('awaiting_approval');
     await vi.advanceTimersByTimeAsync(600);
     expect(frameOf(node)).toBe('待你处理');
@@ -309,6 +342,21 @@ describe('InboxService', () => {
     await inbox.close(id);
     await vi.advanceTimersByTimeAsync(600);
     expect(frameOf(node)).toBe('已结束');
+    // Ended: no longer linked to the triage node.
+    expect(linked()).toBe(false);
+
+    // Tidy puts back what was moved by hand, and the layout.
+    h.parents.set(node, null);
+    h.geometry.length = 0;
+    await inbox.tidy();
+    expect(frameOf(node)).toBe('已结束');
+    expect(linked()).toBe(false);
+    expect(h.geometry).toEqual(
+      expect.arrayContaining([
+        { nodeId: 'node:Inbox 分诊', position: { x: 0, y: 0 } },
+        { nodeId: stack, position: { x: 600, y: 0 } },
+      ]),
+    );
   });
 
   it('marks the conversation as an error when triage gives no decision', async () => {

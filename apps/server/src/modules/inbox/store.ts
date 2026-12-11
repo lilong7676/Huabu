@@ -89,6 +89,8 @@ export interface InboxMeta {
   triageNode: InboxNodeRef | null;
   triageThreadId: string | null;
   rulesNode: InboxNodeRef | null;
+  /** The column Frame the status Frames are stacked in. */
+  stackFrame: InboxNodeRef | null;
   /** The status Frames of the Inbox Space. */
   frames: Record<InboxFrame, InboxNodeRef | null>;
   /** The Frame the Inbox last put each node it created in, by node id. */
@@ -147,6 +149,7 @@ function emptyState(): StateFile {
       triageNode: null,
       triageThreadId: null,
       rulesNode: null,
+      stackFrame: null,
       frames: { needs: null, active: null, done: null },
       placed: {},
       nodeModes: {},

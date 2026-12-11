@@ -77,6 +77,10 @@ const zh = {
     if (elapsed < 2 * DAY) return '昨天';
     return `${Math.floor(elapsed / DAY)} 天前`;
   },
+  tidy: '整理画布',
+  tidyHint:
+    '把 Inbox Space 里的分诊节点、Frame 和各节点放回原位，连线按状态补齐',
+  tidyFailed: (error: string) => `整理失败：${error}`,
   lastCatchUp: (ago: string) => `${ago}补漏过一次`,
   catchUpFailed: (error: string) => `上次补漏失败：${error}`,
   bannerAuthFailed: 'Slack 登录失效',
@@ -307,6 +311,10 @@ const en: InboxText = {
     if (elapsed < 2 * DAY) return 'yesterday';
     return `${Math.floor(elapsed / DAY)} d ago`;
   },
+  tidy: 'Tidy canvas',
+  tidyHint:
+    'Put the triage node, Frames and nodes of the Inbox Space back in place, with edges by status',
+  tidyFailed: (error: string) => `Tidy failed: ${error}`,
   lastCatchUp: (ago: string) => `Caught up ${ago}`,
   catchUpFailed: (error: string) => `Last catch-up failed: ${error}`,
   bannerAuthFailed: 'Slack sign-in expired',

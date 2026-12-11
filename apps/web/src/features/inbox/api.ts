@@ -39,6 +39,7 @@ const paths = {
   slackSignIn: '/inbox/slack/sign-in',
   slackSignOut: '/inbox/slack/sign-out',
   slackCatchUp: '/inbox/slack/catch-up',
+  tidy: '/inbox/tidy',
 } as const;
 
 /** Body of `GET /api/inbox/summary`, used by the entry badges. */
@@ -182,6 +183,14 @@ export async function signOutSlack(): Promise<void> {
   await apiFetch<void>(paths.slackSignOut, {
     method: 'POST',
     fallbackMessage: 'Failed to sign out of Slack',
+  });
+}
+
+/** Put the Inbox Space back in its layout. */
+export async function tidyInboxSpace(): Promise<void> {
+  await apiFetch<void>(paths.tidy, {
+    method: 'POST',
+    fallbackMessage: 'Failed to tidy the Inbox canvas',
   });
 }
 

@@ -22,9 +22,9 @@ import {
   createAgentNode,
   createInboxSpace,
   execute,
-  freeSpotBelow,
   inWorkspace,
   listAllAgentNodes,
+  nodeParents,
   readNode,
   runTurn,
   spaceExists,
@@ -40,6 +40,7 @@ import { nodeTurn, transcript, triageTurn } from './prompts.js';
 import { SlackSource, type IncomingMessage } from './slack/source.js';
 import {
   InboxStore,
+  type InboxFrame,
   type StoredBinding,
   type StoredConversation,
 } from './store.js';
@@ -68,7 +69,16 @@ const MAX_CANDIDATES = 50;
 const SWEEP_MS = 10 * 60_000;
 const INBOX_SPACE_TITLE = 'Inbox · Slack';
 const TRIAGE_TITLE = 'Inbox 分诊';
-const DONE_FRAME_TITLE = '已结束';
+const ARRANGE_MS = 500;
+/** Status Frames of the Inbox Space, in a row under the triage node. */
+const FRAMES: Record<InboxFrame, { title: string; x: number }> = {
+  needs: { title: '待你处理', x: 0 },
+  active: { title: '进行中', x: 520 },
+  done: { title: '已结束', x: 1040 },
+};
+const FRAME_Y = 360;
+/** Far above any child: a node moved in this high lands first in its column. */
+const TOP_OF_FRAME = -100_000;
 const DEFAULT_RULES = [
   '# 分诊规则',
   '',
@@ -82,6 +92,13 @@ const NEEDS_ME: InboxConversationStatus[] = [
   'awaiting_answer',
 ];
 const ENDED: InboxConversationStatus[] = ['no_reply', 'closed'];
+
+/** The Frame for a node, from the statuses of the conversations it holds. */
+export function frameFor(statuses: InboxConversationStatus[]): InboxFrame {
+  if (statuses.some((s) => NEEDS_ME.includes(s))) return 'needs';
+  if (statuses.some((s) => !ENDED.includes(s))) return 'active';
+  return 'done';
+}
 
 export class InboxError extends Error {
   constructor(
@@ -111,6 +128,8 @@ export class InboxService {
   private modeTimer: NodeJS.Timeout | null = null;
   private lastSourceState: string | null = null;
   private setup: Promise<void> | null = null;
+  private arrangeTimer: NodeJS.Timeout | null = null;
+  private arranging: Promise<void> = Promise.resolve();
   private signingIn = false;
 
   constructor() {
@@ -136,6 +155,7 @@ export class InboxService {
       else if (c.pending.length && c.binding) this.scheduleDispatch(c.id);
     }
     this.refreshFollow();
+    this.store.onPut = () => this.scheduleArrange();
     await installDraftScript().catch((err) =>
       log.warn({ err: String(err) }, '[inbox] draft command not installed'),
     );
@@ -144,9 +164,11 @@ export class InboxService {
     this.modeTimer = setInterval(() => this.checkTimetable(), 30_000);
     await this.source.start();
     if (this.store.meta.inboxSpace)
-      void this.ensureSetup().catch((err) =>
-        log.warn({ err: String(err) }, '[inbox] Inbox Space check failed'),
-      );
+      void this.ensureSetup()
+        .then(() => this.arrange())
+        .catch((err) =>
+          log.warn({ err: String(err) }, '[inbox] Inbox Space check failed'),
+        );
     if (this.triageQueue.length) void this.pumpTriage();
   }
 
@@ -154,6 +176,8 @@ export class InboxService {
     this.source.stop();
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     if (this.modeTimer) clearInterval(this.modeTimer);
+    if (this.arrangeTimer) clearTimeout(this.arrangeTimer);
+    this.store.onPut = null;
     for (const t of this.mergeTimers.values()) clearTimeout(t);
     this.store.flush();
   }
@@ -492,7 +516,6 @@ export class InboxService {
         c.statusNote = `${this.store.settings.followDays} 天没有新消息，停止跟进`;
         c.updatedAt = now;
         this.store.put(c);
-        void this.fileAway(c);
       }
     }
     this.refreshFollow();
@@ -622,7 +645,7 @@ export class InboxService {
 
   // ── Inbox Space and triage ───────────────────────────────────────────
 
-  /** Make sure the Inbox Space, its triage node, rules Note and done Frame exist. */
+  /** Make sure the Inbox Space, its triage node, rules Note and status Frames exist. */
   private ensureSetup(): Promise<void> {
     this.setup ??= this.doEnsureSetup().finally(() => {
       this.setup = null;
@@ -648,7 +671,8 @@ export class InboxService {
         triageNode: null,
         triageThreadId: null,
         rulesNode: null,
-        doneFrame: null,
+        frames: { needs: null, active: null, done: null },
+        placed: {},
       });
     }
     const { workspaceId, canvasId } = spaceRef;
@@ -691,47 +715,135 @@ export class InboxService {
             rulesNode: { workspaceId, canvasId, nodeId: note.nodeId },
           });
       }
-      const done = meta.doneFrame
-        ? await readNode(canvasId, meta.doneFrame.nodeId)
-        : null;
-      if (!done) {
-        const [frame] = await execute(canvasId, [
-          {
-            type: 'CREATE_NODES',
-            nodes: [
-              {
-                nodeType: 'frame',
-                position: { x: 1100, y: 0 },
-                size: { width: 900, height: 600 },
-                data: { label: DONE_FRAME_TITLE, labelSource: 'user' },
+      for (const key of Object.keys(FRAMES) as InboxFrame[])
+        await this.ensureFrame(workspaceId, canvasId, key);
+    });
+  }
+
+  private async ensureFrame(
+    workspaceId: string,
+    canvasId: string,
+    key: InboxFrame,
+  ): Promise<void> {
+    const { title, x } = FRAMES[key];
+    const ref = this.store.meta.frames[key];
+    const frame = ref ? await readNode(canvasId, ref.nodeId) : null;
+    if (!frame) {
+      const [created] = await execute(canvasId, [
+        {
+          type: 'CREATE_NODES',
+          nodes: [
+            {
+              nodeType: 'frame',
+              position: { x, y: FRAME_Y },
+              size: { width: 440, height: 200 },
+              data: {
+                label: title,
+                labelSource: 'user',
+                layoutMode: 'column',
+                gridCount: 1,
+                sizing: 'hug',
               },
-            ],
+            },
+          ],
+        },
+      ]);
+      if (created)
+        this.store.updateMeta({
+          frames: {
+            ...this.store.meta.frames,
+            [key]: { workspaceId, canvasId, nodeId: created.nodeId },
           },
-        ]);
-        if (frame)
-          this.store.updateMeta({
-            doneFrame: { workspaceId, canvasId, nodeId: frame.nodeId },
-          });
-      } else if (
-        meta.doneFrame &&
-        (done.data.labelSource ?? 'auto') === 'auto' &&
-        done.label !== DONE_FRAME_TITLE
-      ) {
-        // Huabu titles unnamed frames from their contents; keep this one
-        // named unless the user renamed it.
-        await execute(canvasId, [
-          {
-            type: 'MERGE_NODE_DATA',
-            patches: [
-              {
-                nodeId: meta.doneFrame.nodeId as CanvasNodeId,
-                patch: { label: DONE_FRAME_TITLE, labelSource: 'user' },
-              },
-            ],
-          },
-        ]);
+        });
+    } else if (
+      ref &&
+      (frame.data.labelSource ?? 'auto') === 'auto' &&
+      frame.label !== title
+    ) {
+      // Huabu titles unnamed frames from their contents; keep this one
+      // named unless the user renamed it. Cosmetic: a name taken by another
+      // node must not stop triage from creating nodes.
+      await execute(canvasId, [
+        {
+          type: 'MERGE_NODE_DATA',
+          patches: [
+            {
+              nodeId: ref.nodeId as CanvasNodeId,
+              patch: { label: title, labelSource: 'user' },
+            },
+          ],
+        },
+      ]).catch((err) =>
+        log.warn({ err: String(err), key }, '[inbox] could not name a Frame'),
+      );
+    }
+  }
+
+  private scheduleArrange(): void {
+    if (this.arrangeTimer) return;
+    this.arrangeTimer = setTimeout(() => {
+      this.arrangeTimer = null;
+      void this.arrange();
+    }, ARRANGE_MS);
+  }
+
+  /**
+   * Put each node the Inbox created in the Frame its conversations call for:
+   * needs you, being handled, or ended. A node is moved only when that Frame
+   * changes, so one the user moved by hand stays until its status does.
+   */
+  arrange(): Promise<void> {
+    this.arranging = this.arranging
+      .then(() => this.doArrange())
+      .catch((err) =>
+        log.warn({ err: String(err) }, '[inbox] could not arrange the Space'),
+      );
+    return this.arranging;
+  }
+
+  private async doArrange(): Promise<void> {
+    const { inboxSpace: space, frames } = this.store.meta;
+    if (!space) return;
+    const statuses = new Map<string, InboxConversationStatus[]>();
+    for (const c of this.store.conversations()) {
+      const b = c.binding;
+      if (!b?.created || b.canvasId !== space.canvasId) continue;
+      statuses.set(b.nodeId, [...(statuses.get(b.nodeId) ?? []), c.status]);
+    }
+    const placed = { ...this.store.meta.placed };
+    const moves = new Map<InboxFrame, string[]>();
+    for (const [nodeId, list] of statuses) {
+      const key = frameFor(list);
+      if (placed[nodeId] !== key && frames[key])
+        moves.set(key, [...(moves.get(key) ?? []), nodeId]);
+    }
+    if (!moves.size) return;
+    await inWorkspace(space.workspaceId, async () => {
+      const parents = await nodeParents(space.canvasId);
+      for (const [key, ids] of moves) {
+        const frameId = frames[key]!.nodeId;
+        if (!parents.has(frameId)) continue;
+        const live = ids.filter((id) => parents.has(id));
+        const moving = live.filter((id) => parents.get(id) !== frameId);
+        if (moving.length)
+          await execute(space.canvasId, [
+            {
+              type: 'SET_NODE_PARENT',
+              nodeIds: moving as CanvasNodeId[],
+              parentId: frameId as CanvasNodeId,
+            },
+            {
+              type: 'SET_NODE_GEOMETRY',
+              items: moving.map((id) => ({
+                nodeId: id as CanvasNodeId,
+                position: { x: 0, y: TOP_OF_FRAME },
+              })),
+            },
+          ]);
+        for (const id of ids) placed[id] = key;
       }
     });
+    this.store.updateMeta({ placed });
   }
 
   private triageThreadId(): string | null {
@@ -894,12 +1006,16 @@ export class InboxService {
         `Slack：${c.peerName ?? ''} ${c.lastText.slice(0, 24)}`.trim();
       await this.ensureSetup();
       const space = this.store.meta.inboxSpace!;
-      const node = await inWorkspace(space.workspaceId, async () =>
+      const triage = this.store.meta.triageNode;
+      const node = await inWorkspace(space.workspaceId, () =>
         createAgentNode({
           canvasId: space.canvasId,
-          position: await freeSpotBelow(space.canvasId, 0),
+          position: { x: FRAMES.active.x, y: FRAME_Y },
           profileId: this.store.settings.profileId,
           title,
+          ...(triage?.canvasId === space.canvasId
+            ? { parentNodeId: triage.nodeId }
+            : {}),
         }),
       );
       this.bind(c, {
@@ -913,6 +1029,8 @@ export class InboxService {
         reason: input.reason,
         boundAt: Date.now(),
       });
+      // Into its Frame now, not after a beat outside it.
+      await this.arrange();
     }
     return this.toWire(c);
   }
@@ -1013,7 +1131,6 @@ export class InboxService {
     if (status === 'closed') c.followUntil = null;
     this.setStatus(c, status, reason || null);
     this.refreshFollow();
-    void this.fileAway(c);
     return this.toWire(c);
   }
 
@@ -1122,30 +1239,6 @@ export class InboxService {
 
   async close(id: string): Promise<InboxConversation> {
     return this.end(this.require(id), 'closed', '');
-  }
-
-  /** Move a node the Inbox created into the done Frame once all its conversations ended. */
-  private async fileAway(c: StoredConversation): Promise<void> {
-    const b = c.binding;
-    const frame = this.store.meta.doneFrame;
-    if (!b?.created || !frame || frame.canvasId !== b.canvasId) return;
-    const open = this.store
-      .conversations()
-      .some((o) => o.binding?.nodeId === b.nodeId && !ENDED.includes(o.status));
-    if (open) return;
-    try {
-      await inWorkspace(b.workspaceId, () =>
-        execute(b.canvasId, [
-          {
-            type: 'SET_NODE_PARENT',
-            nodeIds: [b.nodeId as CanvasNodeId],
-            parentId: frame.nodeId as CanvasNodeId,
-          },
-        ]),
-      );
-    } catch (err) {
-      log.debug({ err: String(err) }, '[inbox] could not file a node away');
-    }
   }
 
   private require(id: string): StoredConversation {

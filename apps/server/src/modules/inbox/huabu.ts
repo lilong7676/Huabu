@@ -7,7 +7,12 @@
  * server-side with no request, as the Task run launcher does.
  */
 
-import { createId, type CanvasCommand, type Point } from '@huabu/shared';
+import {
+  createId,
+  type CanvasCommand,
+  type CanvasNodeId,
+  type Point,
+} from '@huabu/shared';
 
 import { getLogger } from '../../utils/logger.js';
 import { getAgentDefaults } from '../agent/agent-defaults.js';
@@ -15,7 +20,6 @@ import { agentNodeService } from '../agent/agent-node.service.js';
 import { agentThreadService } from '../agent/agent-thread.service.js';
 import { conversationTitleService } from '../agent/conversation-title.service.js';
 import { executeOnServer } from '../canvas/canvas-executor.js';
-import { buildSpatialBundle } from '../canvas/canvas-spatial.js';
 import {
   createSpace,
   getStructuredStore,
@@ -210,22 +214,27 @@ export async function execute(
   );
 }
 
-/** Below the lowest node of the Space, at the given x. */
-export async function freeSpotBelow(canvasId: string, x = 0): Promise<Point> {
+/** Ids of the nodes in a Space, with the Frame each sits in. */
+export async function nodeParents(
+  canvasId: string,
+): Promise<Map<string, string | null>> {
   const canvas = await space(canvasId).read();
-  if (!canvas || canvas.state.nodes.length === 0) return { x, y: 0 };
-  const bundle = buildSpatialBundle(canvas);
-  let bottom = 0;
-  for (const s of bundle.spatialById.values())
-    bottom = Math.max(bottom, s.rect.y + s.rect.height);
-  return { x, y: bottom + 80 };
+  const out = new Map<string, string | null>();
+  for (const n of (canvas?.state.nodes ?? []) as CanvasNode[])
+    out.set(n.id, n.parentId ?? null);
+  return out;
 }
 
+/**
+ * Create an Agent node. With `parentNodeId` (an Agent node of the same Space)
+ * Huabu connects the two, as it does for a session one node delegates.
+ */
 export async function createAgentNode(input: {
   canvasId: string;
   position: Point;
   profileId: string | null;
   title: string;
+  parentNodeId?: string;
 }): Promise<{ nodeId: string; threadId: string }> {
   const profileId =
     input.profileId ?? (await getAgentDefaults()).profileId ?? undefined;
@@ -233,6 +242,14 @@ export async function createAgentNode(input: {
     canvasId: input.canvasId,
     position: input.position,
     ...(profileId ? { profileId } : {}),
+    ...(input.parentNodeId
+      ? {
+          anchor: {
+            kind: 'delegated' as const,
+            parentAgentNodeId: input.parentNodeId as CanvasNodeId,
+          },
+        }
+      : {}),
   });
   try {
     await conversationTitleService.setUserTitle(

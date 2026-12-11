@@ -17,6 +17,10 @@ const h = vi.hoisted(() => ({
   createDraft: vi.fn(async () => 'Dr01'),
   deleteDraft: vi.fn(async () => undefined),
   created: [] as string[],
+  createArgs: [] as Array<Record<string, unknown>>,
+  parents: new Map<string, string | null>(),
+  frames: new Map<string, Record<string, unknown>>(),
+  failRename: false,
 }));
 
 vi.mock('./desktop.js', () => ({
@@ -63,19 +67,37 @@ vi.mock('./huabu.js', () => ({
     h.created.includes(nodeId)
       ? { type: 'note', label: '', content: 'RULE-TEXT', data: {} }
       : null,
-  createAgentNode: async ({ title }: { title: string }) => {
-    h.created.push(`node:${title}`);
-    return { nodeId: `node:${title}`, threadId: `thread:${title}` };
+  createAgentNode: async (args: { title: string }) => {
+    h.createArgs.push(args);
+    h.created.push(`node:${args.title}`);
+    return { nodeId: `node:${args.title}`, threadId: `thread:${args.title}` };
   },
   execute: async (
     _canvasId: string,
-    commands: Array<{ nodes?: Array<{ nodeType: string }> }>,
+    commands: Array<{
+      type: string;
+      nodes?: Array<{ nodeType: string; data?: Record<string, unknown> }>;
+      nodeIds?: string[];
+      parentId?: string;
+    }>,
   ) => {
-    const id = `${commands[0]?.nodes?.[0]?.nodeType ?? 'x'}-1`;
-    h.created.push(id);
-    return [{ nodeId: id }];
+    const out: Array<{ nodeId: string }> = [];
+    if (h.failRename && commands[0]?.type === 'MERGE_NODE_DATA')
+      throw new Error('name conflicts');
+    for (const cmd of commands) {
+      if (cmd.type === 'SET_NODE_PARENT')
+        for (const id of cmd.nodeIds ?? []) h.parents.set(id, cmd.parentId!);
+      for (const n of cmd.nodes ?? []) {
+        const id = `${n.nodeType}-${h.created.length + 1}`;
+        h.created.push(id);
+        if (n.nodeType === 'frame') h.frames.set(id, n.data ?? {});
+        out.push({ nodeId: id });
+      }
+    }
+    return out;
   },
-  freeSpotBelow: async () => ({ x: 0, y: 600 }),
+  nodeParents: async () =>
+    new Map(h.created.map((id) => [id, h.parents.get(id) ?? null])),
   listAllAgentNodes: async () => [
     {
       workspaceId: 'ws1',
@@ -123,6 +145,10 @@ describe('InboxService', () => {
     dir = mkdtempSync(join(tmpdir(), 'inbox-test-'));
     process.env.HUABU_DATA_DIR = dir;
     h.created.length = 0;
+    h.createArgs.length = 0;
+    h.parents.clear();
+    h.frames.clear();
+    h.failRename = false;
     h.runTurn.mockReset();
     h.notify.mockReset();
     h.send.mockClear();
@@ -214,6 +240,75 @@ describe('InboxService', () => {
     expect(c.binding?.created).toBe(true);
     expect(c.binding?.nodeTitle).toBe('Slack：Maya 新问题');
     expect(c.status).toBe('awaiting_answer');
+    // Connected to the triage node, as a delegated session is.
+    expect(h.createArgs.at(-1)).toMatchObject({
+      title: 'Slack：Maya 新问题',
+      parentNodeId: 'node:Inbox 分诊',
+    });
+  });
+
+  it('still creates nodes when a Frame cannot get its name back', async () => {
+    h.failRename = true;
+    const id = 'slack:C1:1700000000.000100';
+    h.runTurn.mockImplementation(async (_c: string, threadId: string) => {
+      if (threadId === 'thread:Inbox 分诊')
+        await inbox.route({ conversation: id, newTitle: '新的', reason: 'r' });
+      return { ok: true, error: null };
+    });
+    h.sink!.onMessage(incoming());
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(inbox.list()[0]?.binding?.nodeTitle).toBe('新的');
+  });
+
+  it('keeps each node it created in the Frame its conversations call for', async () => {
+    const id = 'slack:C1:1700000000.000100';
+    const node = 'node:Slack：Maya 新问题';
+    let routed = false;
+    h.runTurn.mockImplementation(
+      async (_canvasId: string, threadId: string) => {
+        if (threadId === 'thread:Inbox 分诊') {
+          await inbox.route({
+            conversation: id,
+            newTitle: 'Slack：Maya 新问题',
+            reason: '没有相关节点',
+          });
+          routed = true;
+          // Straight into 进行中, before its first turn.
+          expect(frameOf(node)).toBe('进行中');
+        } else {
+          await inbox.draft(inbox.authorize(id, threadId), '在看了');
+        }
+        return { ok: true, error: null };
+      },
+    );
+    const frameOf = (nodeId: string) =>
+      h.frames.get(h.parents.get(nodeId) ?? '')?.label;
+    h.sink!.onMessage(incoming());
+    await vi.advanceTimersByTimeAsync(1100);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(routed).toBe(true);
+    expect([...h.frames.values()]).toEqual(
+      ['待你处理', '进行中', '已结束'].map((label) =>
+        expect.objectContaining({ label, layoutMode: 'column' }),
+      ),
+    );
+    expect(inbox.list()[0]?.status).toBe('awaiting_approval');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(frameOf(node)).toBe('待你处理');
+
+    // Moved out by hand: left there while its Frame stays the same.
+    h.parents.set(node, null);
+    await inbox.send(id, '在看了');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(frameOf(node)).toBe('进行中');
+    h.parents.set(node, null);
+    h.sink!.onMine(id, '1700000100.000100', '在看了');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.parents.get(node)).toBeNull();
+
+    await inbox.close(id);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(frameOf(node)).toBe('已结束');
   });
 
   it('marks the conversation as an error when triage gives no decision', async () => {

@@ -75,6 +75,9 @@ export interface StoredConversation {
   turnMode: InboxMode | null;
 }
 
+/** Status Frames: needs the user, being handled, ended. */
+export type InboxFrame = 'needs' | 'active' | 'done';
+
 export interface InboxMeta {
   /** Messages older than this (Slack seconds) are never collected. */
   since: number | null;
@@ -86,7 +89,10 @@ export interface InboxMeta {
   triageNode: InboxNodeRef | null;
   triageThreadId: string | null;
   rulesNode: InboxNodeRef | null;
-  doneFrame: InboxNodeRef | null;
+  /** The status Frames of the Inbox Space. */
+  frames: Record<InboxFrame, InboxNodeRef | null>;
+  /** The Frame the Inbox last put each node it created in, by node id. */
+  placed: Record<string, InboxFrame>;
   /** Mode set on a node (`canvasId/nodeId`), for all its conversations. */
   nodeModes: Record<string, InboxMode>;
   /** The global mode last seen in force, to tell timetable switches. */
@@ -141,7 +147,8 @@ function emptyState(): StateFile {
       triageNode: null,
       triageThreadId: null,
       rulesNode: null,
-      doneFrame: null,
+      frames: { needs: null, active: null, done: null },
+      placed: {},
       nodeModes: {},
       modeSeen: null,
       account: null,
@@ -152,6 +159,8 @@ function emptyState(): StateFile {
 export class InboxStore {
   private state: StateFile;
   private timer: NodeJS.Timeout | null = null;
+  /** Called after a conversation is stored. */
+  onPut: ((conv: StoredConversation) => void) | null = null;
   private readonly file: string;
 
   constructor(dir: string = join(getDataDir(), 'inbox')) {
@@ -204,6 +213,7 @@ export class InboxStore {
       conv.messages = conv.messages.slice(-MAX_MESSAGES);
     this.state.conversations[conv.id] = conv;
     this.save();
+    this.onPut?.(conv);
   }
 
   /** Mark an item seen; false when it was already seen. */

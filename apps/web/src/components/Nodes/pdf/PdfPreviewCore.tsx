@@ -2,7 +2,7 @@
 // Licensed under the MIT license.
 
 import clsx from 'clsx';
-import { Highlighter, Trash2 } from 'lucide-react';
+import { Highlighter, RefreshCw, Trash2 } from 'lucide-react';
 import {
   startTransition,
   useCallback,
@@ -22,6 +22,10 @@ import { toast } from '@/components/Common/Toast';
 import { TextSelectionToolbar } from '@/components/Messages/TextSelectionToolbar';
 import { FloatingDragHandle } from '@/components/Nodes/FloatingDragHandle';
 import { containNoteWheel } from '@/components/Nodes/note/noteScroll';
+import {
+  usePreviewCanvasId,
+  usePreviewCanWrite,
+} from '@/components/Nodes/PreviewSpaceContext';
 import { computeHighlightUpdate } from '@/handler/pdfHighlight/highlight';
 import { handleCanvasNavigationKey } from '@/hooks/shortcuts/handleCanvasNavigationKey';
 import { usePreviewScrollMemory } from '@/hooks/usePreviewScrollMemory';
@@ -29,7 +33,7 @@ import {
   loadDefaultAgentBinding,
   toastConversationStartError,
 } from '@/store/acpProfilesStore';
-import useCanvasStore, { selectCanWriteCanvas } from '@/store/canvasStore';
+import useCanvasStore from '@/store/canvasStore';
 import { useChatStore } from '@/store/chatStore';
 import { conversationViewForNode } from '@/store/conversationOwner';
 import { usePanelStore } from '@/store/panelStore';
@@ -46,6 +50,7 @@ import {
   rememberPdfViewerMode,
 } from '@/store/previewWorkspace/scrollMemory';
 import { usePreviewWorkspaceStore } from '@/store/previewWorkspace/store';
+import { addSpaceNode, getSpaceSnapshot } from '@/store/spaceDocumentStore';
 import { useWorkspaceStore } from '@/store/workspaceStore';
 import { setDragPayload } from '@/utils/io/dragDrop';
 import { pageLifecycle } from '@/utils/pageLifecycle';
@@ -62,6 +67,7 @@ import {
   updateRetainedPdfPages,
   updateVisiblePdfPages,
 } from './pdfPageRendering';
+import { NodeNotice } from '../NodeNotice';
 import { PDFPageWithOverlay } from './PDFPageWithOverlay';
 import {
   readPdfHighlightText,
@@ -210,8 +216,17 @@ export function PdfPreviewCore({
   onSetCover,
 }: PdfPreviewCoreProps) {
   const { t } = useTranslation();
-  const canvasId = useCanvasStore((s) => s.canvasId);
-  const canWrite = useCanvasStore(selectCanWriteCanvas);
+  const canvasId = usePreviewCanvasId();
+  const canWrite = usePreviewCanWrite();
+  const panelStoreSelector = usePanelStore;
+  const isStudio =
+    typeof (panelStoreSelector as unknown) === 'function'
+      ? panelStoreSelector((s) => s.isStudio)
+      : Boolean(
+          (
+            panelStoreSelector as { getState?: () => { isStudio?: boolean } }
+          ).getState?.()?.isStudio,
+        );
   const canCapture = !embedded && canWrite && hasSource && !externalFailed;
 
   const canUseBrowserViewer =
@@ -697,14 +712,11 @@ export function PdfPreviewCore({
             const file = new File([capturedBlob], 'pdf-capture.png', {
               type: 'image/png',
             });
-            const activeCanvasState = useCanvasStore.getState();
-            if (
-              !activeCanvasState.canvasId ||
-              !selectCanWriteCanvas(activeCanvasState)
-            ) {
+            const spaceSnapshot = getSpaceSnapshot(canvasId);
+            if (!canvasId || !spaceSnapshot.canWrite) {
               throw new Error('Cannot upload capture in a read-only Space');
             }
-            const url = await uploadImage(file, activeCanvasState.canvasId);
+            const url = await uploadImage(file, canvasId);
 
             setPendingCapture((prev) => {
               if (!prev) return prev;
@@ -730,7 +742,7 @@ export function PdfPreviewCore({
 
       void doCapture();
     },
-    [],
+    [canvasId],
   );
 
   const handleSendToChat = useCallback(
@@ -738,12 +750,15 @@ export function PdfPreviewCore({
       if (!previewTarget || !canvasId) return;
 
       const chat = useChatStore.getState();
-      const canvas = useCanvasStore.getState();
+      const space = getSpaceSnapshot(canvasId);
+      const pendingForks =
+        typeof useCanvasStore.getState === 'function'
+          ? (useCanvasStore.getState().pendingForkThreadIds ?? {})
+          : {};
       const preview = usePreviewWorkspaceStore.getState();
       const workspaceId = useWorkspaceStore.getState().workspaceId;
       const isCurrent = () =>
         useWorkspaceStore.getState().workspaceId === workspaceId &&
-        useCanvasStore.getState().canvasId === canvasId &&
         usePreviewWorkspaceStore.getState().workspace === preview.workspace;
       if (!isCurrent()) return;
 
@@ -751,16 +766,14 @@ export function PdfPreviewCore({
         preview.workspace,
         previewTarget,
         (candidateNodeId) => {
-          if (canvas.isLoading) return undefined;
-          const node = canvas.nodes.find(
+          if (space.isLoading) return undefined;
+          const node = space.nodes.find(
             (candidate) => candidate.id === candidateNodeId,
           );
           if (!node) return undefined;
           const threadId = conversationViewForNode(node, canvasId)
             ?.conversationOwner.threadId;
-          return threadId && !canvas.pendingForkThreadIds[threadId]
-            ? threadId
-            : undefined;
+          return threadId && !pendingForks[threadId] ? threadId : undefined;
         },
       );
 
@@ -850,13 +863,18 @@ export function PdfPreviewCore({
   };
 
   const selectionCommentSource = useMemo(() => {
-    if (!pendingTextSelection || !canvasId || !buildCommentSource) return null;
+    if (
+      !pendingTextSelection ||
+      (!canvasId && !isStudio) ||
+      !buildCommentSource
+    )
+      return null;
     const pages = [...pendingTextSelection.rects.keys()]
       .sort((a, b) => a - b)
       .map((index) => index + 1);
     if (pages.length === 0) return null;
     return buildCommentSource(pages, canvasId);
-  }, [buildCommentSource, canvasId, pendingTextSelection]);
+  }, [buildCommentSource, canvasId, isStudio, pendingTextSelection]);
 
   const dismissSelection = useCallback(() => {
     setEditingComment(false);
@@ -874,9 +892,8 @@ export function PdfPreviewCore({
       dismissSelection();
       return;
     }
-    const state = useCanvasStore.getState();
-    if (!selectCanWriteCanvas(state)) return;
-    state.addNode({
+    if (!canWrite || !canvasId) return;
+    addSpaceNode(canvasId, {
       nodeType: 'note',
       data: {
         content: pendingTextSelection.text,
@@ -887,7 +904,15 @@ export function PdfPreviewCore({
       },
     });
     clearNativeSelection();
-  }, [clearNativeSelection, dismissSelection, nodeId, pendingTextSelection, t]);
+  }, [
+    canWrite,
+    canvasId,
+    clearNativeSelection,
+    dismissSelection,
+    nodeId,
+    pendingTextSelection,
+    t,
+  ]);
 
   return (
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- Event boundary only; the labelled scroll viewport below owns focus and native interaction.
@@ -928,19 +953,22 @@ export function PdfPreviewCore({
           {!hasSource || externalFailed ? (
             emptyState
           ) : browserLoadError && showInlineRetryError ? (
-            <div className="text-danger-fg p-4 text-xs">
-              {t('node.errorLoadingPdf')}
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setBrowserErrorKey(null);
-                  setFailedSource(null);
-                  setLoadAttempt((attempt) => attempt + 1);
-                }}
-              >
-                {t('messages.retry')}
-              </Button>
+            <div className="min-h-0 flex-1">
+              <NodeNotice
+                name={title}
+                status={t('node.errorLoadingPdf')}
+                actions={[
+                  {
+                    label: t('messages.retry'),
+                    icon: RefreshCw,
+                    onClick: () => {
+                      setBrowserErrorKey(null);
+                      setFailedSource(null);
+                      setLoadAttempt((attempt) => attempt + 1);
+                    },
+                  },
+                ]}
+              />
             </div>
           ) : browserBlobUrl ? (
             <iframe
@@ -1025,18 +1053,23 @@ export function PdfPreviewCore({
                     loading=""
                     error={
                       showInlineRetryError ? (
-                        <div className="text-danger-fg p-4 text-xs">
-                          {t('node.errorLoadingPdf')}
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setFailedSource(null);
-                              setLoadAttempt((attempt) => attempt + 1);
-                            }}
-                          >
-                            {t('messages.retry')}
-                          </Button>
+                        // The notice sizes itself from its container, and
+                        // this slot has no height of its own.
+                        <div className="h-40 w-full">
+                          <NodeNotice
+                            name={title}
+                            status={t('node.errorLoadingPdf')}
+                            actions={[
+                              {
+                                label: t('messages.retry'),
+                                icon: RefreshCw,
+                                onClick: () => {
+                                  setFailedSource(null);
+                                  setLoadAttempt((attempt) => attempt + 1);
+                                },
+                              },
+                            ]}
+                          />
                         </div>
                       ) : (
                         ''
@@ -1044,6 +1077,11 @@ export function PdfPreviewCore({
                     }
                     className={clsx(
                       'flex flex-col items-center',
+                      // Pages centre at their own width, but the error
+                      // message has none: stretch it across the document.
+                      // (Matched by attribute because Tailwind reads the
+                      // underscores in the library's class name as spaces.)
+                      '[&>[class*=message--error]]:self-stretch',
                       pageGapClassName,
                     )}
                   >

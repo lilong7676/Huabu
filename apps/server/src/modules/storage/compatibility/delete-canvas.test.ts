@@ -5,7 +5,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +18,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { executeOnServer } from '../../canvas/canvas-executor.js';
 import { DiskBlobStore } from '../backends/disk/blob-store.js';
-import { refreshCanvasDirIndex } from '../backends/disk/canvas-dirs.js';
+import {
+  refreshCanvasDirIndex,
+  resolveCanvasDeletionTarget,
+} from '../backends/disk/canvas-dirs.js';
 import {
   artifactPath,
   canvasJsonPath,
@@ -110,7 +116,10 @@ class OrderRecordingBlobStore implements BlobStore {
   readonly kind = 'disk' as const;
   readonly recordPresentAtSweep: boolean[] = [];
 
-  private readonly inner = new DiskBlobStore(canvasRoot);
+  private readonly inner = new DiskBlobStore(
+    canvasRoot,
+    resolveCanvasDeletionTarget,
+  );
 
   init(): Promise<void> {
     return this.inner.init();
@@ -159,10 +168,11 @@ class ControllableBlobStore implements BlobStore {
   readonly deleteStarted = deferred();
   readonly #putsReleased = deferred();
   readonly #deletesReleased = deferred();
-  readonly #inner = new DiskBlobStore(canvasRoot);
+  readonly #inner = new DiskBlobStore(canvasRoot, resolveCanvasDeletionTarget);
 
   blockPuts = false;
   blockDeletes = false;
+  failFirstDelete = false;
   putCalls = 0;
   deleteCalls = 0;
 
@@ -205,6 +215,8 @@ class ControllableBlobStore implements BlobStore {
       deleteAll: async (): Promise<void> => {
         this.deleteCalls += 1;
         this.deleteStarted.resolve();
+        if (this.failFirstDelete && this.deleteCalls === 1)
+          throw new Error('Blob sweep refused');
         if (this.blockDeletes) await this.#deletesReleased.promise;
         await scope.deleteAll();
       },
@@ -229,7 +241,6 @@ function installBlobStore(next: BlobStore): void {
 beforeEach(() => {
   workspaceState.path = mkdtempSync(path.join(tmpdir(), 'huabu-delete-'));
   workspaceState.leaseCount = 0;
-  writeCanvas('.world', 'canvas-world', 'World');
   writeCanvas('Project A', 'canvas-a', 'Project A');
   refreshCanvasDirIndex();
   resetStorageCache();
@@ -282,57 +293,152 @@ describe('deleteSpace composition', () => {
     });
   });
 
-  it('refuses the World canvas without touching its blobs', async () => {
-    mkdirSync(path.dirname(artifactPath('canvas-world', 'art_w.png')), {
-      recursive: true,
-    });
-    writeFileSync(artifactPath('canvas-world', 'art_w.png'), 'bytes');
+  it.each([false, true])(
+    'preserves a differently owned directory (warm index: %s)',
+    async (warm) => {
+      if (warm) expect(existsSync(canvasJsonPath('canvas-a'))).toBe(true);
+      writeCanvas('archived-space', 'canvas-b', 'Archived Space');
+      const root = path.join(workspaceState.path, 'archived-space');
+      mkdirSync(path.join(root, '.artifacts'));
+      const artifact = path.join(root, '.artifacts', 'photo.png');
+      writeFileSync(artifact, 'photo');
 
-    await expect(deleteSpace('canvas-world')).resolves.toEqual({
+      await expect(deleteSpace('archived-space')).resolves.toEqual({
+        ok: false,
+        reason: 'not-found',
+      });
+      expect(existsSync(path.join(root, 'space.json'))).toBe(true);
+      expect(existsSync(artifact)).toBe(true);
+    },
+  );
+
+  it('only sweeps the artifact area of an unowned legacy directory', async () => {
+    const root = path.join(workspaceState.path, 'retired-space');
+    mkdirSync(path.join(root, '.artifacts'), { recursive: true });
+    mkdirSync(path.join(root, '.memory'));
+    writeFileSync(path.join(root, '.artifacts', 'photo.png'), 'photo');
+    const memory = path.join(root, '.memory', 'space.md');
+    writeFileSync(memory, 'keep');
+
+    await expect(deleteSpace('retired-space')).resolves.toEqual({
       ok: false,
-      reason: 'world-forbidden',
+      reason: 'not-found',
     });
-
-    // The refusal has to come before the sweep: with blobs deleted first, a
-    // guard that lived only in `destroy()` would already have cost the World
-    // its artifacts by the time it threw.
-    expect(blobs.recordPresentAtSweep).toEqual([]);
-    expect(existsSync(artifactPath('canvas-world', 'art_w.png'))).toBe(true);
-    expect(existsSync(canvasJsonPath('canvas-world'))).toBe(true);
+    expect(existsSync(path.join(root, '.artifacts'))).toBe(false);
+    expect(existsSync(memory)).toBe(true);
   });
 
-  it('fails closed on stale malformed World metadata before touching blobs', async () => {
-    const structured = new DiskStructuredStore();
-    await structured.spaces().worldId();
-    writeFileSync(canvasJsonPath('canvas-world'), '{ malformed', 'utf8');
+  it('never sweeps a Workspace-owned settings directory', async () => {
+    const root = path.join(workspaceState.path, 'setting');
+    mkdirSync(path.join(root, '.artifacts'), { recursive: true });
+    const userMemory = path.join(root, 'user.md');
+    const file = path.join(root, '.artifacts', 'keep');
+    writeFileSync(userMemory, 'preferences');
+    writeFileSync(file, 'keep');
 
-    await expect(deleteSpace('canvas-a')).rejects.toThrow();
-    expect(blobs.recordPresentAtSweep).toEqual([]);
-    expect(
-      existsSync(path.join(workspaceState.path, 'Project A', 'space.json')),
-    ).toBe(true);
+    await expect(deleteSpace('setting')).resolves.toEqual({
+      ok: false,
+      reason: 'not-found',
+    });
+    expect(existsSync(userMemory)).toBe(true);
+    expect(existsSync(file)).toBe(true);
   });
 
-  it('still deletes an ordinary Space when the World has disappeared', async () => {
-    const structured = new DiskStructuredStore();
-    await structured.spaces().worldId();
-    rmSync(path.dirname(canvasJsonPath('canvas-world')), {
-      recursive: true,
-      force: true,
-    });
+  it('distinguishes a Setting Space from the Workspace settings directory', async () => {
+    writeCanvas('Setting', 'canvas-settings', 'Setting');
+    const settings = path.join(workspaceState.path, 'setting');
+    mkdirSync(settings, { recursive: true });
+    const preferences = path.join(settings, 'user.md');
+    writeFileSync(preferences, 'keep');
+    const separate = readdirSync(workspaceState.path).includes('setting');
 
-    // Reporting World identity is an integrity question and still raises; the
-    // delete guard only asks whether *this* Space is the protected one, and a
-    // namespace without a World answers no. Raising here instead would make an
-    // ordinary delete fail outright because of unrelated damage elsewhere.
-    await expect(structured.spaces().worldId()).rejects.toThrow(
-      /no World canvas/,
+    await expect(deleteSpace('canvas-settings')).resolves.toEqual(
+      separate
+        ? { ok: true, reason: 'deleted' }
+        : { ok: false, reason: 'not-found' },
     );
+    expect(
+      existsSync(path.join(workspaceState.path, 'Setting', 'space.json')),
+    ).toBe(!separate);
+    expect(existsSync(preferences)).toBe(true);
+  });
+
+  it('rejects a symlinked Space root before deleting any blob', async () => {
+    const entry = path.join(workspaceState.path, 'Project A');
+    const actual = path.join(workspaceState.path, '.retained-space');
+    renameSync(entry, actual);
+    mkdirSync(path.join(actual, '.artifacts'));
+    const artifact = path.join(actual, '.artifacts', 'photo.png');
+    writeFileSync(artifact, 'photo');
+    symlinkSync(
+      actual,
+      entry,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    await expect(deleteSpace('canvas-a')).rejects.toThrow(/Space root/);
+    expect(blobs.recordPresentAtSweep).toEqual([]);
+    expect(existsSync(artifact)).toBe(true);
+  });
+
+  it('refuses a symlinked artifact area without removing its Space', async () => {
+    const root = path.join(workspaceState.path, 'Project A');
+    const retained = path.join(workspaceState.path, 'retained-files');
+    mkdirSync(retained);
+    const artifact = path.join(retained, 'photo.png');
+    writeFileSync(artifact, 'photo');
+    symlinkSync(
+      retained,
+      path.join(root, '.artifacts'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    await expect(deleteSpace('canvas-a')).rejects.toThrow(/blob scope/);
+    expect(existsSync(path.join(root, 'space.json'))).toBe(true);
+    expect(existsSync(artifact)).toBe(true);
+  });
+
+  it('keeps writes queued until sibling sweeps finish after one refuses', async () => {
+    const controlled = new ControllableBlobStore();
+    controlled.failFirstDelete = true;
+    controlled.blockDeletes = true;
+    installBlobStore(controlled);
+
+    const outcome = expect(deleteSpace('canvas-a')).rejects.toThrow(
+      'Blob sweep refused',
+    );
+    await controlled.deleteStarted.promise;
+    const put = space('canvas-a').artifacts.put(
+      'kept.bin',
+      Buffer.from('keep'),
+    );
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(controlled.putCalls).toBe(0);
+    } finally {
+      controlled.releaseDeletes();
+    }
+    await outcome;
+    await expect(put).resolves.toMatchObject({ name: 'kept.bin' });
+  });
+
+  it('ignores a legacy .world directory without touching its files during ordinary Space deletes', async () => {
+    writeCanvas('.world', 'canvas-world', 'World');
+    writeFileSync(
+      path.join(workspaceState.path, '.world', 'space.json'),
+      '{ malformed',
+      'utf8',
+    );
+    refreshCanvasDirIndex();
+
     await expect(deleteSpace('canvas-a')).resolves.toEqual({
       ok: true,
       reason: 'deleted',
     });
     expect(existsSync(canvasJsonPath('canvas-a'))).toBe(false);
+    expect(
+      existsSync(path.join(workspaceState.path, '.world', 'space.json')),
+    ).toBe(true);
   });
 
   it('waits for an in-flight put before sweeping and destroying the Space', async () => {

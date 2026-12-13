@@ -38,6 +38,10 @@ import {
   type MilkdownInstance,
   type MilkdownTextSelection,
 } from './createMilkdown';
+import {
+  MILKDOWN_READY_ATTRIBUTE,
+  registerMilkdownInstance,
+} from './instanceRegistry';
 import { markdownEquals, normalizeMarkdown } from './markdownUtils';
 import {
   TouchBlockDragHandle,
@@ -45,6 +49,8 @@ import {
 } from './TouchBlockDragHandle';
 
 import type { MilkdownBlockDragEvent, MilkdownLinkActivation } from './types';
+import type { NoteImageSizes } from '@huabu/shared';
+
 export interface MilkdownPreviewProps {
   markdown: string;
   className?: string;
@@ -58,6 +64,8 @@ export interface MilkdownPreviewProps {
    * omitted, image srcs render verbatim.
    */
   canvasId?: string;
+  /** Opt into Note image geometry; null when dimensions are unavailable. */
+  noteImageSizes?: NoteImageSizes | null;
   /** Disable resources and navigation outside this document. */
   singleFile?: boolean;
   onLoadError?: (error: Error) => void;
@@ -125,6 +133,7 @@ export function MilkdownPreview(
     className,
     ariaLabel,
     canvasId,
+    noteImageSizes,
     singleFile = false,
     onLoadError,
     enableBlockDrag = false,
@@ -159,6 +168,15 @@ export function MilkdownPreview(
   /** Track latest canvasId so the mount-only editor reads a fresh value. */
   const canvasIdRef = useRef(canvasId);
   canvasIdRef.current = canvasId;
+  const imageSizesRef = useRef(noteImageSizes);
+  imageSizesRef.current = noteImageSizes;
+  useEffect(() => {
+    if (noteImageSizes !== undefined)
+      instanceRef.current?.setNoteImageSizes(
+        canvasId,
+        noteImageSizes ?? undefined,
+      );
+  }, [canvasId, noteImageSizes]);
   const ariaLabelRef = useRef(resolvedAriaLabel);
   ariaLabelRef.current = resolvedAriaLabel;
   const onLinkClickRef = useRef(onLinkClick);
@@ -182,6 +200,7 @@ export function MilkdownPreview(
 
   useEffect(() => {
     let cancelled = false;
+    let unregister = () => {};
     const container = containerRef.current;
     if (!container) return;
 
@@ -220,6 +239,13 @@ export function MilkdownPreview(
           const id = canvasIdRef.current;
           return id ? resolveArtifactUrl(src, id) : src;
         },
+        noteImages:
+          imageSizesRef.current !== undefined
+            ? {
+                canvasId: canvasIdRef.current,
+                sizes: imageSizesRef.current ?? undefined,
+              }
+            : undefined,
       });
 
       if (cancelled) {
@@ -228,10 +254,16 @@ export function MilkdownPreview(
       }
 
       instance.setAriaLabel(ariaLabelRef.current);
+      if (imageSizesRef.current !== undefined)
+        instance.setNoteImageSizes(
+          canvasIdRef.current,
+          imageSizesRef.current ?? undefined,
+        );
       instance.setReadonly(!editableRef.current);
       instanceRef.current = instance;
       setTouchInstance(instance);
-      mountRoot.setAttribute('data-search-source-ready', '');
+      mountRoot.setAttribute(MILKDOWN_READY_ATTRIBUTE, '');
+      unregister = registerMilkdownInstance(mountRoot, instance);
 
       const pending = pendingMarkdownRef.current;
       pendingMarkdownRef.current = null;
@@ -255,7 +287,8 @@ export function MilkdownPreview(
       const instance = instanceRef.current;
       instanceRef.current = null;
       setTouchInstance(null);
-      mountRoot.removeAttribute('data-search-source-ready');
+      unregister();
+      mountRoot.removeAttribute(MILKDOWN_READY_ATTRIBUTE);
       if (instance) void instance.destroy();
     };
     // Re-mount when drag mode toggles (rare, expected).

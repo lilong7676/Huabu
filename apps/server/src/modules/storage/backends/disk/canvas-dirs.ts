@@ -7,11 +7,18 @@
  * when an entry is missing (legacy layout where dirName === canvasId).
  */
 
-import { existsSync, readdirSync, renameSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  renameSync,
+  statSync,
+} from 'node:fs';
 import path from 'node:path';
 
-import { SPACE_JSON_FILENAME, WORLD_CANVAS_DIR_NAME } from './layout.js';
+import { SPACE_JSON_FILENAME } from './layout.js';
 import { NameIndex, type NameIndexResult } from './name-index.js';
+import { readValidCanvasFile } from './space-record-validation.js';
 import {
   readJsonStrict,
   resolveDirectChildPath,
@@ -45,7 +52,6 @@ export interface CanvasDirEntry {
 /** One Workspace folder's index. Several are live at once in Bubble mode. */
 interface DirIndexState {
   readonly index: NameIndex<CanvasDirEntry>;
-  worldEntry: CanvasDirEntry | null;
   scanned: boolean;
 }
 
@@ -58,7 +64,6 @@ function dirState(): DirIndexState {
   if (!state) {
     state = {
       index: new NameIndex<CanvasDirEntry>(),
-      worldEntry: null,
       scanned: false,
     };
     states.set(workspacePath, state);
@@ -69,7 +74,6 @@ function dirState(): DirIndexState {
 function readCanvasDirEntry(
   fullPath: string,
   filename: string,
-  requireTopology = false,
 ): CanvasDirEntry | null {
   const recordPath = path.join(fullPath, SPACE_JSON_FILENAME);
   const parsed = readJsonStrict<unknown>(recordPath);
@@ -98,13 +102,6 @@ function readCanvasDirEntry(
       `Invalid Space record in ${recordPath}: canvasId must be a non-empty string`,
     );
   }
-  if (
-    requireTopology &&
-    (!Array.isArray(json.state?.nodes) || !Array.isArray(json.state?.edges))
-  ) {
-    return null;
-  }
-  if (requireTopology) sanitizeId(json.canvasId, 'world canvasId');
   return {
     id: json.canvasId,
     ...(json.parentSpaceId
@@ -125,39 +122,10 @@ function readCanvasDirEntry(
 function scanWorkspace(): void {
   const state = dirState();
   state.index.reset([]);
-  state.worldEntry = null;
   const ws = getWorkspacePath();
   if (!existsSync(ws)) {
     state.scanned = true;
     return;
-  }
-
-  const worldRoot = path.join(ws, WORLD_CANVAS_DIR_NAME);
-  if (existsSync(worldRoot)) {
-    try {
-      if (!statSync(worldRoot).isDirectory()) {
-        throw new Error('path is not a directory');
-      }
-    } catch (error) {
-      throw new Error(
-        `Invalid World canvas directory: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
-    state.worldEntry = readCanvasDirEntry(
-      worldRoot,
-      WORLD_CANVAS_DIR_NAME,
-      true,
-    );
-    if (!state.worldEntry) {
-      throw new Error(
-        `World canvas is missing or malformed: ${path.join(
-          worldRoot,
-          SPACE_JSON_FILENAME,
-        )}`,
-      );
-    }
   }
 
   /** Stable id → the directory that already claimed it, for duplicate detection. */
@@ -186,12 +154,6 @@ function scanWorkspace(): void {
     }
     duplicateOf.set(canvasEntry.id, entry);
     state.index.add(canvasEntry);
-  }
-  const worldEntry = state.worldEntry;
-  if (worldEntry && state.index.has(worldEntry.id)) {
-    throw new Error(
-      `World canvasId duplicates an ordinary Space: ${worldEntry.id}`,
-    );
   }
   state.scanned = true;
 }
@@ -227,39 +189,64 @@ export function resetCanvasDirIndexes(): void {
 
 export function canvasDirName(canvasId: string): string {
   ensureScanned();
-  if (dirState().worldEntry?.id === canvasId) return WORLD_CANVAS_DIR_NAME;
   return dirState().index.get(canvasId)?.filename ?? canvasId;
+}
+
+export type CanvasDeletionTarget = { kind: 'owned' | 'orphan'; root: string };
+
+/** The index locates a candidate; only the current on-disk record proves ownership. */
+export function resolveCanvasDeletionTarget(
+  canvasId: string,
+): CanvasDeletionTarget | null {
+  const id = sanitizeId(canvasId, 'canvasId');
+  ensureScanned();
+  const { index } = dirState();
+  const owned = index.get(id);
+  const filename = owned?.filename ?? id;
+  const name = normalizeForCompare(filename);
+  if (
+    filename === 'setting' ||
+    filename.startsWith('.') ||
+    (!owned && (name === 'setting' || index.findByName(filename)))
+  ) {
+    return null;
+  }
+
+  const workspacePath = getWorkspacePath();
+  const root = resolveDirectChildPath(workspacePath, filename);
+  const directory = lstatSync(root, { throwIfNoEntry: false });
+  if (!directory) return null;
+  if (!directory.isDirectory())
+    throw new Error(
+      `Refusing deletion through a non-directory Space root: ${root}`,
+    );
+
+  if (name === 'setting') {
+    const settings = statSync(
+      resolveDirectChildPath(workspacePath, 'setting'),
+      {
+        throwIfNoEntry: false,
+      },
+    );
+    if (settings?.dev === directory.dev && settings.ino === directory.ino)
+      return null;
+  }
+
+  const recordPath = resolveDirectChildPath(root, SPACE_JSON_FILENAME);
+  const record = lstatSync(recordPath, { throwIfNoEntry: false });
+  if (!owned) return record ? null : { kind: 'orphan', root };
+  if (!record) return null;
+  if (!record.isFile())
+    throw new Error(
+      `Refusing deletion without a regular Space record: ${recordPath}`,
+    );
+  return readValidCanvasFile(recordPath, id) ? { kind: 'owned', root } : null;
 }
 
 /** Ordinary user-visible Spaces only. */
 export function listCanvasDirEntries(): CanvasDirEntry[] {
   ensureScanned();
   return dirState().index.list();
-}
-
-/** Every executable Canvas scope, including the hidden World. */
-export function listAllCanvasDirEntries(): CanvasDirEntry[] {
-  ensureScanned();
-  const { index, worldEntry } = dirState();
-  return worldEntry ? [...index.list(), worldEntry] : index.list();
-}
-
-export function getWorldCanvasId(): string | null {
-  ensureScanned();
-  return dirState().worldEntry?.id ?? null;
-}
-
-export function requireWorldCanvasId(): string {
-  const canvasId = getWorldCanvasId();
-  if (!canvasId) {
-    throw new Error('Configured workspace has no World canvas');
-  }
-  return canvasId;
-}
-
-export function isWorldCanvasId(canvasId: string): boolean {
-  ensureScanned();
-  return dirState().worldEntry?.id === canvasId;
 }
 
 /**
@@ -272,12 +259,12 @@ export function suggestCanvasDir(
 ): string {
   ensureScanned();
   const base = toSafeFilename(title, fallback);
-  return dedupeName(base, [
-    ...dirState()
+  return dedupeName(
+    base,
+    dirState()
       .index.list()
       .map((entry) => entry.filename),
-    WORLD_CANVAS_DIR_NAME,
-  ]);
+  );
 }
 
 export function registerCanvasDir(
@@ -348,20 +335,9 @@ export function renameCanvasDirOnDisk(
   newDirName: string,
 ): CanvasDirRenameResult {
   ensureScanned();
-  const { index, worldEntry } = dirState();
+  const { index } = dirState();
   const entry = index.get(canvasId);
   if (!entry) return { ok: false, reason: 'not-found' };
-
-  if (
-    worldEntry &&
-    normalizeForCompare(worldEntry.filename) === normalizeForCompare(newDirName)
-  ) {
-    return {
-      ok: false,
-      reason: 'conflict',
-      conflictWith: worldEntry.filename,
-    };
-  }
 
   if (normalizeForCompare(entry.filename) === normalizeForCompare(newDirName)) {
     if (entry.filename !== newDirName) {

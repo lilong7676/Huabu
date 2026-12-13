@@ -313,6 +313,7 @@ export default function App() {
                   ),
                   children: [
                     { path: '/canvas/:canvasId', element: null },
+                    { path: '/studio', element: null },
                     { path: '/studio/:canvasId', element: null },
                   ],
                 },

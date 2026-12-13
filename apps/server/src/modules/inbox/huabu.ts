@@ -24,7 +24,6 @@ import {
   createSpace,
   getStructuredStore,
   getWorkspaceRepository,
-  isWorldCanvasId,
   openWorkspace,
   space,
 } from '../storage/index.js';
@@ -177,7 +176,6 @@ export async function listAllAgentNodes(): Promise<AgentNodeInfo[]> {
       await inWorkspace(ws.workspaceId, async () => {
         const spaces = await getStructuredStore().spaces().list();
         for (const s of spaces) {
-          if (isWorldCanvasId(s.canvasId)) continue;
           out.push(
             ...(await listAgentNodes(
               ws.workspaceId,

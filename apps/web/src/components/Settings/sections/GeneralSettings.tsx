@@ -22,7 +22,6 @@ import {
   type InputModePreference,
   type SpaceViewPreference,
 } from '@/store/toolStore';
-import { useWorkspaceStore } from '@/store/workspaceStore';
 import { writeApplicationPreference } from '@/utils/desktopStorage';
 import {
   resolveEffectiveSpaceView,
@@ -54,8 +53,6 @@ export const GeneralSettings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const minimapEnabled = useCanvasStore((s) => s.minimapEnabled);
   const toggleMinimap = useCanvasStore((s) => s.toggleMinimap);
-  const worldEnabled = useWorkspaceStore((s) => s.worldEnabled);
-  const setWorldEnabled = useWorkspaceStore((s) => s.setWorldEnabled);
   const inputModePreference = useToolStore(
     (state) => state.inputModePreference,
   );
@@ -73,6 +70,7 @@ export const GeneralSettings: React.FC = () => {
   const autoSpaceView = resolveEffectiveSpaceView('auto', isMobileViewport);
   const { status: updateStatus, check: checkForUpdates } = useAppUpdate();
   const updaterAvailable = !!getElectronBridge()?.updater;
+  const eula = getElectronBridge()?.eula;
   const managesDeployment = useManagesDeployment();
 
   const current = (i18n.resolvedLanguage ?? i18n.language) as SupportedLanguage;
@@ -144,20 +142,6 @@ export const GeneralSettings: React.FC = () => {
           }
         />
       </SettingRow>
-      <SettingRow
-        title={t('settings.worldCanvas')}
-        description={t('settings.worldCanvasDescription')}
-      >
-        <Toggle
-          checked={worldEnabled}
-          onChange={setWorldEnabled}
-          label={
-            worldEnabled
-              ? t('settings.hideWorldCanvas')
-              : t('settings.showWorldCanvas')
-          }
-        />
-      </SettingRow>
       <TurnNoticeSettings />
       {updaterAvailable && (
         <SettingRow
@@ -205,6 +189,27 @@ export const GeneralSettings: React.FC = () => {
           ariaLabel={t('settings.inputMode')}
         />
       </SettingRow>
+      {eula ? (
+        <SettingRow
+          title={t('settings.eula')}
+          description={t('settings.eulaDescription')}
+        >
+          <Button
+            variant="outline"
+            size="field"
+            onClick={() => {
+              void eula.open().catch((error: unknown) => {
+                console.error('[settings] Could not open EULA:', error);
+                toast(error instanceof Error ? error.message : String(error), {
+                  tone: 'danger',
+                });
+              });
+            }}
+          >
+            {t('settings.viewEula')}
+          </Button>
+        </SettingRow>
+      ) : null}
     </>
   );
 };

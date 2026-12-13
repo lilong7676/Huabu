@@ -27,7 +27,7 @@ export type PreviewTarget =
   /** A file on a connected device, inspected without placing it in the Space. */
   | {
       kind: 'file';
-      canvasId: string;
+      canvasId?: string;
       agentletId: string;
       path: string;
       deviceName?: string;
@@ -38,7 +38,8 @@ export function normalizePreviewTarget(
   target: PreviewTarget,
 ): PreviewTarget | null {
   if (target.kind === 'file') {
-    const { kind: _kind, canvasId: _canvasId, ...reference } = target;
+    const { kind: _kind, canvasId, ...reference } = target;
+    if (canvasId !== undefined && (!canvasId || !canvasId.trim())) return null;
     return isFileReference(reference) ? target : null;
   }
   if (target.kind !== 'url') return target;
@@ -572,22 +573,22 @@ export function closeTabs(
 }
 
 /**
- * Closes source-Space node and conversation tabs whose underlying node was
- * moved to another Space, leaving unmoved nodes, unbound Chats, URLs,
- * node-free file previews, and other-Space remote conversations intact.
+ * Closes the node and conversation tabs of the given nodes of one Space,
+ * leaving other nodes, unbound Chats, URLs, node-free file previews, and
+ * other-Space remote conversations intact.
  */
-export function closeMovedNodeTabs(
+export function closeNodeTabs(
   workspace: CanvasPreviewWorkspace,
   canvasId: string,
-  movedNodeIds: ReadonlySet<string>,
+  nodeIds: ReadonlySet<string>,
 ): CanvasPreviewWorkspace {
-  if (!canvasId || movedNodeIds.size === 0) return workspace;
+  if (!canvasId || nodeIds.size === 0) return workspace;
   const removed = new Set<string>();
   for (const tab of Object.values(workspace.tabs)) {
     if (
       (tab.target.kind === 'node' || tab.target.kind === 'conversation') &&
       tab.target.canvasId === canvasId &&
-      movedNodeIds.has(tab.target.nodeId)
+      nodeIds.has(tab.target.nodeId)
     ) {
       removed.add(tab.id);
     }
@@ -716,4 +717,23 @@ export function validateWorkspace(
   });
 
   return repairTransientTabs(next);
+}
+
+/**
+ * Return a retained primary `canvasId` only when it belongs to the active
+ * Workspace, preventing unbound Studio actions from targeting a primary Space
+ * loaded in an earlier Workspace.
+ */
+export function resolveWorkspaceScopedCanvasId(
+  canvas: { canvasId: string; canvasWorkspaceId?: string | null },
+  workspaceId: string | null,
+): string {
+  if (!canvas.canvasId) return '';
+  if (
+    canvas.canvasWorkspaceId != null &&
+    canvas.canvasWorkspaceId !== workspaceId
+  ) {
+    return '';
+  }
+  return canvas.canvasId;
 }

@@ -191,10 +191,14 @@ export class AgentletGateway {
     agentletId: string,
     params: SpawnParams,
   ): Promise<SpawnResult> {
+    const connection =
+      params.sessionSpec.launch !== undefined ||
+      params.sessionSpec.sessionPreferences !== undefined
+        ? this.requireConnectedAgentlet(agentletId)
+        : undefined;
     if (params.sessionSpec.launch !== undefined) {
-      const connection = this.requireConnectedAgentlet(agentletId);
       if (
-        connection.agentletProfile?.capabilities?.harnessLaunch?.version !== 2
+        connection?.agentletProfile?.capabilities?.harnessLaunch?.version !== 2
       ) {
         throw new AgentletGatewayError(
           'harness_launch_unsupported',
@@ -202,10 +206,18 @@ export class AgentletGateway {
         );
       }
     }
+    let outboundParams = params;
+    if (
+      params.sessionSpec.sessionPreferences !== undefined &&
+      connection?.agentletProfile?.capabilities?.sessionPreferences !== true
+    ) {
+      const { sessionPreferences: _omitted, ...restSpec } = params.sessionSpec;
+      outboundParams = { ...params, sessionSpec: restSpec };
+    }
     return this.sendControlRequest(
       agentletId,
       ServerMethods.SPAWN,
-      params,
+      outboundParams,
       this.spawnRequestTimeout,
     );
   }
@@ -427,8 +439,18 @@ export class AgentletGateway {
       const { action, seq } = heartbeat.ledger.tick(
         Date.now(),
         heartbeat.socket.bytesWritten,
+        heartbeat.socket.bytesRead,
       );
       if (action === 'terminate') {
+        // Otherwise the close looks the same as one the peer or a proxy made.
+        this.logger.warn(
+          {
+            bytesWritten: heartbeat.socket.bytesWritten,
+            bytesRead: heartbeat.socket.bytesRead,
+            remoteAddress: heartbeat.socket.remoteAddress,
+          },
+          '[agentlet-gateway] heartbeat unanswered; terminating connection',
+        );
         ws.terminate();
       } else if (action === 'ping' && seq !== undefined) {
         const payload = Buffer.alloc(4);

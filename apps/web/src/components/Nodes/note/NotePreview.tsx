@@ -49,7 +49,7 @@ import { PreviewHeaderButton } from '@/components/Nodes/PreviewHeaderButton';
 import { usePreviewHeaderSlot } from '@/components/Nodes/PreviewHeaderSlot';
 import { useIsNotMouse } from '@/hooks/useInputMode';
 import { usePreviewScrollMemory } from '@/hooks/usePreviewScrollMemory';
-import useCanvasStore from '@/store/canvasStore';
+import { useNoteImageSizes } from '@/store/noteImageSizesStore';
 import {
   coerceProvenance,
   dismissDeletedBlock,
@@ -70,6 +70,7 @@ import { openDocumentLink } from '@/utils/openDocumentLink';
 import { NoteCommentActions } from './NoteCommentActions';
 import { ProvenanceOverlay } from './ProvenanceOverlay';
 import { getMissingFileKind } from '../MissingFileBanner';
+import { usePreviewCanvasId } from '../PreviewSpaceContext';
 
 import type {
   MilkdownBlockDragEvent,
@@ -125,11 +126,15 @@ export const NotePreview = ({
   onDataChange,
 }: PreviewComponentProps) => {
   const { t } = useTranslation();
+  // Needed to resolve artifact-key image srcs (e.g. `art_xxx.png`) and
+  // Space-relative node references inside cross-Space Studio previews.
+  const canvasId = usePreviewCanvasId();
+  const noteImageSizes = useNoteImageSizes(canvasId ?? undefined);
   const handleLinkClick = useCallback(
     (href: string) => {
-      openDocumentLink(href, { nodeId: id });
+      openDocumentLink(href, { nodeId: id, ...(canvasId ? { canvasId } : {}) });
     },
-    [id],
+    [canvasId, id],
   );
   // `content` is the canonical Markdown string. Brand-new note records
   // may have it absent or non-string; normalise to empty.
@@ -413,11 +418,6 @@ export const NotePreview = ({
     editor.setBlockDecorations(decorations?.blocks ?? []);
   }, [editor, decorations]);
 
-  // Needed to resolve artifact-key image srcs (e.g. `art_xxx.png`)
-  // dragged in from chat so the inserted markdown carries a
-  // fetchable HTTP URL rather than a bare key the renderer can't
-  // dereference.
-  const canvasId = useCanvasStore((s) => s.canvasId);
   // Explicit opens target one workspace tab. Consume the request after the
   // editor focuses so remounting that tab cannot replay stale focus intent.
   useEffect(() => {
@@ -719,6 +719,7 @@ export const NotePreview = ({
             ) : null}
             <div className="contents" data-preview-search-content>
               <MilkdownEditor
+                noteImageSizes={noteImageSizes ?? null}
                 markdown={markdown}
                 editable={editable}
                 canvasId={canvasId ?? undefined}

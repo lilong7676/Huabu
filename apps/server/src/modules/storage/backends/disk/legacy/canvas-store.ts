@@ -59,7 +59,7 @@ import {
   refreshCanvasDirIndex,
   registerCanvasDir,
   renameCanvasDirOnDisk,
-  isWorldCanvasId,
+  resolveCanvasDeletionTarget,
   unregisterCanvasDir,
 } from '../canvas-dirs.js';
 import {
@@ -130,7 +130,6 @@ export type RenameSelfResult =
   | { ok: true; dirName: string }
   | { ok: false; reason: 'conflict'; conflictWith: string }
   | { ok: false; reason: 'not-found' }
-  | { ok: false; reason: 'forbidden' }
   | { ok: false; reason: 'fs-error'; message: string };
 
 /**
@@ -305,8 +304,8 @@ export interface NodeScanOptions {
    * hand-broken sidecar on purpose — the body survives, the unparseable
    * frontmatter is dropped — so a scan that rejected what a read repairs
    * would make the two shapes disagree about the same node. Readers that
-   * treat malformed content as an integrity failure (the World reference
-   * resolver, the Space preview) leave it defaulted.
+   * treat malformed content as an integrity failure (such as Space preview)
+   * leave it defaulted.
    */
   strictRecords?: boolean;
 }
@@ -418,7 +417,7 @@ export class CanvasStore {
       this.canvasId,
       dirName,
     );
-    if (!isWorldCanvasId(this.canvasId) && visibleTitle !== file.title) {
+    if (visibleTitle !== file.title) {
       const next: CanvasFile = {
         ...file,
         title: visibleTitle,
@@ -610,9 +609,6 @@ export class CanvasStore {
   renameSelf(newTitle: string | null): RenameSelfResult {
     this.assertActiveWorkspace();
     assertSpaceMutationAllowed(this.#workspacePath, this.canvasId);
-    if (isWorldCanvasId(this.canvasId)) {
-      return { ok: false, reason: 'forbidden' };
-    }
     const desired = toSafeFilename(newTitle, this.canvasId);
     if (!existsSync(canvasRoot(this.canvasId))) {
       return { ok: false, reason: 'not-found' };
@@ -1605,27 +1601,27 @@ export class CanvasStore {
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
   /** Recursively delete the entire canvas directory. */
-  destroy(): boolean {
+  destroy(expectedRoot?: string): boolean {
     this.assertActiveWorkspace();
-    if (isWorldCanvasId(this.canvasId)) {
-      throw new Error('World canvas cannot be deleted');
+    refreshCanvasDirIndex();
+    const target = resolveCanvasDeletionTarget(this.canvasId);
+    const root = target?.kind === 'owned' ? target.root : null;
+    if (expectedRoot && root && root !== expectedRoot) {
+      throw new Error(
+        `Space "${this.canvasId}" changed directories during deletion`,
+      );
     }
-    const root = canvasRoot(this.canvasId);
-    if (!existsSync(root)) {
-      unregisterCanvasDir(this.canvasId);
-      this.invalidateNodeIndex();
-      clearSpaceNodeTombstones(this.#workspacePath, this.canvasId);
-      return false;
+    if (root !== null) {
+      rmSync(root, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
     }
-    rmSync(root, {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 100,
-    });
     unregisterCanvasDir(this.canvasId);
     this.invalidateNodeIndex();
     clearSpaceNodeTombstones(this.#workspacePath, this.canvasId);
-    return true;
+    return root !== null;
   }
 }

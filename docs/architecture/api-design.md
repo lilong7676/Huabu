@@ -111,6 +111,10 @@ export async function postEcho(body: EchoBody): Promise<EchoResponse> {
 - **Error message**: take from the first zod issue, fall back to a
   fixed string. Never ship `error.format()` — it leaks zod internals.
 
+## Note image geometry
+
+`GET /api/canvas/:canvasId` and `GET /api/canvas/:canvasId/nodes/:nodeId/content` optionally co-deliver `noteImageSizes` for the Markdown in that response. The shared `noteImageSizesSchema` maps source Space IDs to artifact keys and positive integer display dimensions. Only authorized, referenced keys with known dimensions are included; the field is omitted when none are found. These are transient render hints, not part of the node content wire revision. See [Note image geometry](./note-node.md#2-data-model--persistence).
+
 ## RFS Skill delivery
 
 RFS Agent SSE in `all` mode reuses `AGENT_HOST_SSE_EVENTS.Accepted` and `agentTurnAcceptedSchema` from the existing Agent contract. The event is emitted only from the canonical durable acceptance promise, never from HTTP success or Thread creation; `final` mode retains its existing output. The CLI's acceptance-only option is local transport behavior, not a new HTTP response schema or cancellation operation.
@@ -216,7 +220,7 @@ The endpoint's Space existence check and recency lookup share one captured Space
 
 `types/api/space-card.ts` defines the schemas and inferred types for `POST /api/canvas/cards/query` and `PATCH /api/canvas/:canvasId/title`. The rename advances the Space's version without changing a node and publishes the Canvas Sync `update` from the previous version to the new one, with no deltas and the optional `title` field set, so open pages follow the version and show the title without loading the Space again; the browser's own Space rename uses this endpoint. The query accepts 1–50 validated Space IDs and returns a per-ID `ready`, `missing`, or `error` snapshot; ready entries include canonical title, `updatedAt`, and an `activity` array with one entry per represented Agent thread. `SpaceCardAgent` contains `nodeId`, `threadId`, nullable conversation `title`, optional `agentBinding`/`agentIcon`/`agentMode`, and `status` (`running`, `approval`, `error`, `unread`, `unknown`, or `idle`). Reads are Workspace-leased and combine topology/runtime state with targeted Agent-node reads for canonical labels; they never read conversation history or start Agents. The response excludes prompts, node bodies, and launch overrides. Per-Space read failures are logged and explicitly returned rather than disguised as empty activity.
 
-Rename validates the Space ID and `{ title, expectedTitle }`, trims and rejects empty names, and refuses a stale title with `409 SPACE_TITLE_CHANGED`. Repository title collisions use `409 CANVAS_TITLE_CONFLICT`; missing/World targets use 404/403. The Canvas mutex and Workspace lease protect rename plus metadata version advancement, with no target topology replacement. Rename/storage failure returns an explicit error because the repository rename and record write are not crash-atomic. See [Space cards](./space-preview.md#3-web-rendering-and-freshness) for refresh, activity, and editing semantics.
+Rename validates the Space ID and `{ title, expectedTitle }`, trims and rejects empty names, and refuses a stale title with `409 SPACE_TITLE_CHANGED`. Repository title collisions use `409 CANVAS_TITLE_CONFLICT`; missing targets use 404. The Canvas mutex and Workspace lease protect rename plus metadata version advancement, with no target topology replacement. Rename/storage failure returns an explicit error because the repository rename and record write are not crash-atomic. See [Space cards](./space-preview.md#3-web-rendering-and-freshness) for refresh, activity, and editing semantics.
 
 ## Cross-Space Move errors
 

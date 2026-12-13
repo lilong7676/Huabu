@@ -11,11 +11,15 @@ import { SignInGate } from './components/Shell/SignInGate';
 import { APP_NAME } from './config/app';
 import { getElectronBridge } from './hooks/useElectron';
 import { installDesktopInputGuard } from './utils/desktopInput';
+import { preloadComponent } from './utils/preloadedComponent';
 
+const isShell = getElectronBridge()?.tabs?.context.role === 'shell';
 const DesktopTabShell = lazy(
   () => import('./components/Shell/DesktopTabShell'),
 );
-const App = lazy(() => import('./App'));
+// Requested at once, so it is there when the sign-in gate opens. The desktop
+// Shell page never shows the app and must not download it.
+const App = isShell ? null : preloadComponent(() => import('./App'));
 
 document.title = APP_NAME;
 
@@ -40,27 +44,27 @@ for (const el of [document.documentElement, document.body, rootElement]) {
 }
 
 const tabs = getElectronBridge()?.tabs;
-if (tabs?.context.role !== 'shell') {
-  // Install before React mounts any window-level shortcut listeners. It
-  // blocks input only while frozen: a desktop close or a sign-out.
-  const removeInputGuard = installDesktopInputGuard();
-  import.meta.hot?.dispose(removeInputGuard);
-}
+// Install before React mounts any window-level shortcut listeners. It
+// blocks input only while frozen: a desktop close or a sign-out.
+const removeInputGuard =
+  tabs?.context.role !== 'shell' ? installDesktopInputGuard() : undefined;
 
 const root = ReactDOM.createRoot(rootElement);
 
+import.meta.hot?.dispose(() => {
+  // Retire content save subscriptions before an updated entry mounts again.
+  root.unmount();
+  removeInputGuard?.();
+});
+
 root.render(
   <React.StrictMode>
-    {getElectronBridge()?.tabs?.context.role === 'shell' ? (
+    {isShell ? (
       <Suspense fallback={null}>
         <DesktopTabShell />
       </Suspense>
     ) : (
-      <SignInGate>
-        <Suspense fallback={null}>
-          <App />
-        </Suspense>
-      </SignInGate>
+      <SignInGate>{App ? <App /> : null}</SignInGate>
     )}
   </React.StrictMode>,
 );

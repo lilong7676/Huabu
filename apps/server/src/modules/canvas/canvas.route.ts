@@ -56,6 +56,7 @@ import {
 } from './canvas-executor.js';
 import { searchCanvas } from './canvas-search.js';
 import { publishCanvasUpdate } from './canvas-sync.js';
+import { CanvasWritePolicyError } from './canvas-write-policy.js';
 import { commitReactions, type NodeContentSave } from './commit-follow-up.js';
 import { admitExecuteRequest } from './execute-admission.js';
 import { NodeCoverError } from './import-node-src.js';
@@ -67,6 +68,7 @@ import {
   isRevisionCheckedRequest,
   resolveNodeContentUpdate,
 } from './node-content-update.js';
+import { noteImageSizesFor } from './note-image-sizes.js';
 import {
   markSeenChanges,
   pruneSeenChanges,
@@ -85,8 +87,6 @@ import {
   SpacePreviewSceneError,
 } from './space-preview-scene.js';
 import { currentBasis } from './space-query.js';
-import { WorldPreviewMutationError } from './world-preview-policy.js';
-import { reconcileWorldPreviews } from './world-previews.js';
 import {
   withCanvasMutex,
   withSpaceHierarchyLock,
@@ -114,7 +114,6 @@ import {
   space,
   createSpace,
   deleteSpace,
-  isWorldCanvasId,
   stageSpaceImport,
   storageServes,
   unavailableCapabilityMessage,
@@ -667,11 +666,6 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     async function (request, reply) {
       const { canvasId } = request.params;
       return withSpaceHierarchyLock(async () => {
-        if (isWorldCanvasId(canvasId)) {
-          return reply
-            .code(403)
-            .send({ message: 'World canvas cannot be deleted' });
-        }
         try {
           const preview = deletionPreview(
             await getStructuredStore().spaces().list(),
@@ -1068,7 +1062,10 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     Params: { canvasId: string; nodeId: string };
     Reply: ApiResult<GetNodeContentResponse>;
   }>('/:canvasId/nodes/:nodeId/content', async function (request, reply) {
-    const { canvasId, nodeId } = request.params;
+    const params = deleteNodeParamsSchema.safeParse(request.params);
+    if (!params.success)
+      return reply.code(400).send({ message: 'Invalid canvas or node ID' });
+    const { canvasId, nodeId } = params.data;
 
     const handle = space(canvasId);
     const canvas = await handle.read();
@@ -1122,7 +1119,10 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
         type: nodeType,
         data: { ...(stateNode?.data ?? {}) },
       },
-      await singleArtifactProbe(canvasId, existing.src),
+      await singleArtifactProbe(
+        canvasId,
+        ARTIFACT_BACKED_NODE_TYPES.has(nodeType) ? existing.src : undefined,
+      ),
       existing,
       handle.diskTree?.duplicateSidecars(nodeId) ?? [],
     );
@@ -1141,6 +1141,11 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
       // refresh re-seeds the client's CAS baseline atomically.
       rev: nodeRevisionOf(existing),
     };
+    if (nodeType === 'note') {
+      response.noteImageSizes = await noteImageSizesFor(request, handle, [
+        resolvedContent,
+      ]);
+    }
     response.properties = existing.properties;
     response.propertyDisplayKeys = existing.propertyDisplayKeys;
     if (existing.dataSchema !== undefined) {
@@ -1207,9 +1212,6 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     if (!parsed.success)
       return reply.code(400).send({ message: 'Invalid canvas ID' });
     const { canvasId } = parsed.data;
-    if (isWorldCanvasId(canvasId)) {
-      await reconcileWorldPreviews();
-    }
     const handle = space(canvasId);
     // Before the record is read: a write that lands in between makes the
     // basis older than the state, which can only refuse an edit that did not
@@ -1235,6 +1237,19 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
     // receive fresh markdown bodies.
     const nodes = canvas.state.nodes as NodeLike[];
     const hydrated = await hydrateNodeContent(handle, nodes);
+    const [access, noteImageSizes] = await Promise.all([
+      getSpaceAccess(request, canvasId),
+      noteImageSizesFor(
+        request,
+        handle,
+        hydrated.nodes.flatMap((node) => {
+          const content = node.data?.['content'];
+          return node.type === 'note' && typeof content === 'string'
+            ? [content]
+            : [];
+        }),
+      ),
+    ]);
 
     return reply.send({
       canvasId: canvas.canvasId,
@@ -1242,7 +1257,8 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
       version: canvas.version,
       contentPosition,
       ...(basis ? { basis } : {}),
-      access: await getSpaceAccess(request, canvasId),
+      access,
+      noteImageSizes,
       nodeContentRevisions: hydrated.nodeContentRevisions,
       state: {
         ...canvas.state,
@@ -1474,7 +1490,7 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
             'The outcome of this request is unknown; send it again with the same operation id',
         });
       }
-      if (err instanceof WorldPreviewMutationError) {
+      if (err instanceof CanvasWritePolicyError) {
         return reply.code(409).send({ message: err.message });
       }
       if (err instanceof AgentNodeBindingError) {
@@ -1648,7 +1664,7 @@ const canvasRoutes: FastifyPluginAsync = async (fastify) => {
           return reply.code(409).send({ code: err.code, message: err.message });
         }
         if (
-          err instanceof WorldPreviewMutationError ||
+          err instanceof CanvasWritePolicyError ||
           err instanceof CanvasChangeConflictError
         ) {
           return reply.code(409).send({ message: err.message });

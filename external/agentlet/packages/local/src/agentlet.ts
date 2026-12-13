@@ -10,10 +10,12 @@ import {
   ServerMethods,
   type AgentletHelloAuth,
   PROTOCOL_VERSION,
+  parseHarnessSessionPreferences,
   type AgentletHelloParams,
   type AgentletProfile,
   type AgentHelloParams,
   type AgentHelloResult,
+  type HarnessSessionPreferences,
   type SpawnParams,
   type StopParams,
   type StopResult,
@@ -114,6 +116,7 @@ export class Agentlet {
     ReturnType<typeof setTimeout>
   >();
   private readonly stopOperations = new Map<string, Promise<StopResult>>();
+  private controlHelloSent = false;
   private handshakeComplete = false;
   private controlHealth: ReturnType<typeof monitorConnection> | null = null;
 
@@ -362,6 +365,7 @@ export class Agentlet {
   }
 
   private openDaemonControl(): void {
+    this.controlHelloSent = false;
     this.handshakeComplete = false;
     const url = new URL(this.options.server);
     if (this.credentials) {
@@ -441,6 +445,7 @@ export class Agentlet {
         maxAgents: this.options.maxAgents,
         harnessDiscovery: { version: 2 },
         harnessLaunch: { version: 2 },
+        sessionPreferences: true,
       },
     };
     const params: AgentletHelloParams = {
@@ -454,7 +459,10 @@ export class Agentlet {
       id: 1,
       params: params as unknown as Record<string, unknown>,
     };
-    this.controlWs?.send(JSON.stringify(hello));
+    if (this.controlWs) {
+      this.controlWs.send(JSON.stringify(hello));
+      this.controlHelloSent = true;
+    }
   }
 
   private handleDaemonMessage(msg: JsonRpcMessage): void {
@@ -483,7 +491,12 @@ export class Agentlet {
       return;
     }
     // Handle handshake response
-    if (!this.handshakeComplete && 'id' in msg && msg.id === 1) {
+    if (
+      !this.handshakeComplete &&
+      !('method' in msg) &&
+      'id' in msg &&
+      msg.id === 1
+    ) {
       if (
         'error' in msg &&
         msg.error &&
@@ -543,18 +556,49 @@ export class Agentlet {
         return;
       }
       if ('result' in msg) {
-        const result = msg.result as AgentHelloResult;
+        const result = msg.result;
+        if (
+          !this.controlHelloSent ||
+          msg.jsonrpc !== '2.0' ||
+          !result ||
+          typeof result !== 'object' ||
+          Array.isArray(result) ||
+          !('status' in result) ||
+          result.status !== 'registered' ||
+          !('agentletId' in result) ||
+          result.agentletId !== this.daemonId
+        ) {
+          this.logger.warn('handshake_failed', {
+            message: 'Unexpected control hello response',
+          });
+          this.controlWs?.close();
+          return;
+        }
         this.handshakeComplete = true;
         this.refusedHellos = 0;
         this.controlHealth?.handshakeComplete();
         this.reconnectAttempt = 0;
         this.logger.info('daemon_ready', {
-          daemonId: result.sessionId,
+          daemonId: result.agentletId,
           agentletId: this.daemonId,
           agents: this.agents.size,
         });
         return;
       }
+    }
+
+    if (!this.handshakeComplete && 'method' in msg) {
+      if ('id' in msg) {
+        this.sendDaemonResponse(msg.id, undefined, {
+          code: -32000,
+          message: 'Agentlet control handshake is not complete',
+        });
+      } else {
+        this.logger.warn('control_before_hello', {
+          message: 'Ignored a control notification before Agentlet registration',
+        });
+      }
+      return;
     }
 
     // Handle control commands from server
@@ -689,6 +733,7 @@ export class Agentlet {
     }
 
     let command: string;
+    let appliedSessionPreferences: HarnessSessionPreferences | undefined;
     if (sessionSpec && 'launch' in sessionSpec) {
       try {
         if ('command' in sessionSpec)
@@ -701,6 +746,7 @@ export class Agentlet {
               ![
                 'launch',
                 'launchPlan',
+                'sessionPreferences',
                 'cwd',
                 'env',
                 'autoRestart',
@@ -728,10 +774,13 @@ export class Agentlet {
         ) {
           throw new Error('Invalid structured sessionSpec process options');
         }
-        command = compileHarnessLaunch(
+        const compiled = compileHarnessLaunch(
           sessionSpec.launch,
           sessionSpec.launchPlan,
-        ).command;
+          sessionSpec.sessionPreferences,
+        );
+        command = compiled.command;
+        appliedSessionPreferences = compiled.appliedSessionPreferences;
       } catch (error) {
         this.sendDaemonResponse(requestId, undefined, {
           code: -32602,
@@ -756,6 +805,7 @@ export class Agentlet {
       return;
     } else {
       try {
+        parseHarnessSessionPreferences(sessionSpec.sessionPreferences);
         command = compileHarnessLaunch({
           kind: 'acp-command',
           command: sessionSpec.command,
@@ -1223,7 +1273,11 @@ export class Agentlet {
       agentWs.connect();
 
       // Return spawn result immediately (agent PID is already known)
-      this.sendDaemonResponse(requestId, { sessionId, pid: managed.pid });
+      this.sendDaemonResponse(requestId, {
+        sessionId,
+        pid: managed.pid,
+        ...(appliedSessionPreferences ? { appliedSessionPreferences } : {}),
+      });
     } catch (err) {
       this.logger.error('spawn_failed', {
         message: err instanceof Error ? err.message : String(err),

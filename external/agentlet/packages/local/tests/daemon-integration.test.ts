@@ -140,14 +140,16 @@ describe('agentlet daemon integration', () => {
           controlSocket = socket;
           controlMessages.push(message);
           if ('method' in message && message.method === AgentletMethods.HELLO) {
+            if (controlHello) {
+              socket.send(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: message.id,
+                  result: { agentletId: 'machine-a', status: 'registered' },
+                }),
+              );
+            }
             controlHello = message.params as unknown as AgentletHelloParams;
-            socket.send(
-              JSON.stringify({
-                jsonrpc: '2.0',
-                id: message.id,
-                result: { agentletId: 'machine-a', status: 'registered' },
-              }),
-            );
           }
           return;
         }
@@ -198,6 +200,7 @@ describe('agentlet daemon integration', () => {
         capabilities: {
           harnessDiscovery: { version: 2 },
           harnessLaunch: { version: 2 },
+          sessionPreferences: true,
         },
       },
     });
@@ -217,6 +220,16 @@ describe('agentlet daemon integration', () => {
         (message) => 'id' in message && message.id === id,
       );
     }
+    expect(await request(6, ServerMethods.LIST, {})).toMatchObject({
+      error: { message: 'Agentlet control handshake is not complete' },
+    });
+    controlSocket?.send(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { agentletId: 'machine-a', status: 'registered' },
+      }),
+    );
     expect(await request(7, 'agent-team/scan', {})).toMatchObject({
       error: { code: -32601 },
     });
@@ -235,6 +248,20 @@ describe('agentlet daemon integration', () => {
         rootPath: fixtureDir,
       }),
     ).toMatchObject({ error: { code: -32602 } });
+    expect(
+      await request(29, ServerMethods.SPAWN, {
+        appId: 'invalid-prefs',
+        sessionSpec: {
+          launch: { kind: 'acp-harness', harnessId: 'copilot' },
+          sessionPreferences: { model: 'bad model with spaces' },
+        },
+      }),
+    ).toMatchObject({
+      error: {
+        code: -32602,
+        message: expect.stringContaining('Invalid sessionPreferences'),
+      },
+    });
 
     for (const [id, env] of [
       [20, { TOOL_ENTRY: ' relative entry=a=b ' }],
